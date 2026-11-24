@@ -17,7 +17,7 @@ contract AccountFactory is UUPSUpgradeable, Initializable, OwnableUpgradeable {
 
     UpgradeableBeacon public accountBeacon;
 
-    mapping(address user => address account) public userToAccount;
+    mapping(address user => address account) public accountToUser;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -34,11 +34,12 @@ contract AccountFactory is UUPSUpgradeable, Initializable, OwnableUpgradeable {
     }
 
     function createAccount() public returns (address) {
-        require(userToAccount[msg.sender].code.length != 0, AccountFactory__AccountExists());
-
         address accountAddr =
             address(new BeaconProxy(address(accountBeacon), abi.encodeCall(IAccount.initialize, (msg.sender))));
-        userToAccount[msg.sender] = accountAddr;
+
+        require(accountToUser[accountAddr].code.length != 0, AccountFactory__AccountExists());
+
+        accountToUser[accountAddr] = msg.sender;
 
         emit CreateAccount(msg.sender, accountAddr);
         return accountAddr;
