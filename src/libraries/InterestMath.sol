@@ -35,15 +35,6 @@ library InterestMath {
                           INTEREST FACTORS
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Calculate simple interest factor.
-    /// @param rate Annualized rate, expressed in RAY.
-    /// @param elapsed Elapsed time in seconds.
-    /// @return Interest multiplier, expressed in RAY.
-    function linearInterest(uint256 rate, uint256 elapsed) internal pure returns (uint256) {
-        uint256 interest = Math.mulDiv(rate, elapsed, SECONDS_PER_YEAR);
-        return RAY + interest;
-    }
-
     /// @notice Calculate compounded interest factor.
     /// @dev third-order binomial approximation.
     /// @param rate Annualized rate, expressed in RAY.
@@ -83,11 +74,6 @@ library InterestMath {
     /// @notice Convert scaled debt into actual debt.
     function toActualDebt(uint256 scaledAmount, uint256 index) internal pure returns (uint256) {
         return Math.mulDiv(scaledAmount, index, RAY, Math.Rounding.Ceil);
-    }
-
-    /// @notice Calculate total outstanding debt.
-    function totalDebt(uint256 totalScaledDebt, uint256 index) internal pure returns (uint256) {
-        return toActualDebt(totalScaledDebt, index);
     }
 
     /// @notice Calculate interest accrued since a previous index.

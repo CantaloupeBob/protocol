@@ -7,11 +7,11 @@ interface IAccount {
     // Can happen when
     // 1: User has no loan. The supplied collateral could then be borrowed against in a seperate TX
     // 2: User has a long. Increases the collateral on an existing position
-    function deposit(address creditor, address colAsset, uint256 amount) external;
+    function depositCol(address creditor, address colAsset, uint256 amount) external;
     // Can happen when
     // 1: User has a loan. Can withdraw collateral from an existing loan as long as it does NOT
     // put the loan into instant liquidation
-    function withdraw(address creditor, address colAsset, uint256 amount) external;
+    function withdrawCol(address creditor, address colAsset, uint256 amount) external;
 
     // Can happen when
     // 1: User wants to borrow an available assert

@@ -6,7 +6,7 @@ import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Own
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {IAddressRegistry} from "src/interfaces/IAddressRegistry.sol";
 
-contract AddressRegistry is UUPSUpgradeable, Initializable, OwnableUpgradeable {
+contract AddressRegistry is IAddressRegistry, UUPSUpgradeable, Initializable, OwnableUpgradeable {
     error AddressRegistry__ZA();
     error AddressRegistry__NoCreditor();
     error AddressRegistry__InvalidLength();
