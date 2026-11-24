@@ -12,12 +12,13 @@ import {IAccount} from "src/interfaces/IAccount.sol";
 contract AccountFactory is UUPSUpgradeable, Initializable, OwnableUpgradeable {
     error AccountFactory__ZA();
     error AccountFactory__AccountExists();
+    error AccountFactory__InvalidAccount();
 
     event CreateAccount(address accountOwner, address account);
 
     UpgradeableBeacon public accountBeacon;
 
-    mapping(address user => address account) public accountToUser;
+    mapping(address account => address user) public accountToUser;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -43,6 +44,11 @@ contract AccountFactory is UUPSUpgradeable, Initializable, OwnableUpgradeable {
 
         emit CreateAccount(msg.sender, accountAddr);
         return accountAddr;
+    }
+
+    function setAccountToUser(address newUser) external {
+        require(accountToUser[msg.sender].code.length != 0, AccountFactory__InvalidAccount());
+        accountToUser[msg.sender] = newUser;
     }
 
     function _authorizeUpgrade(address newImplementation) internal override onlyOwner {}

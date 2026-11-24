@@ -7,6 +7,7 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
+import {IAccountFactory} from "src/interfaces/IAccountFactory.sol";
 import {IAccount} from "src/interfaces/IAccount.sol";
 import {IAddressRegistry} from "src/interfaces/IAddressRegistry.sol";
 import {ICreditor} from "src/interfaces/ICreditor.sol";
@@ -15,6 +16,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     using SafeERC20 for IERC20;
 
     error Account__ZA();
+    error Account__CannotRenounceOwnership();
 
     IAddressRegistry immutable REGISTRY;
 
@@ -33,7 +35,6 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
     function depositCol(address creditor, address colAsset, uint256 amount) public {
         marginPerCreditor[colAsset][creditor] += amount;
-
         IERC20(colAsset).safeTransferFrom(msg.sender, address(this), amount);
     }
 
@@ -66,6 +67,15 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     ) external {
         repay(debtAsset, repayAmount);
         withdrawCol(REGISTRY.resolveCreditor(debtAsset), colAsset, colAmount);
+    }
+
+    function transferOwnership(address newOwner) public override onlyOwner {
+        IAccountFactory(REGISTRY.accountFactory()).setAccountToUser(newOwner);
+        super.transferOwnership(newOwner);
+    }
+
+    function renounceOwnership() public view override onlyOwner {
+        revert Account__CannotRenounceOwnership();
     }
 
     // @AUDIT - NEED TO OVERIDE AND UPDATE THE FACTORY USER -> ACCOUNT MAPPING WITH USER CHANGES OWNERSHIP OF THE CONTRACT DIRECTLY
