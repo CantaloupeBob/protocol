@@ -3,8 +3,9 @@ pragma solidity 0.8.30;
 
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {IOracle} from "src/interfaces/IOracle.sol";
 
-contract Oracle is Ownable {
+contract Oracle is IOracle, Ownable {
     error Oracle__InvalidLength();
     error Oracle__InvalidFeed();
     error Oracle__StalePrice();
