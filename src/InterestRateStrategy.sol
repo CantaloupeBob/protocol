@@ -29,4 +29,20 @@ contract DefaultInterestRateStrategy is IInterestRateStrategy, Ownable {
         uint256 excessRatio = excessUtilization * RAY / (RAY - optimalUsageRatio);
         return baseRate + rateSlope1 + (excessRatio * rateSlope2) / RAY;
     }
+
+    function setBaseRate(uint256 newBaseRate) external onlyOwner {
+        baseRate = newBaseRate;
+    }
+
+    function setSlope1(uint256 newSlope1) external onlyOwner {
+        rateSlope1 = newSlope1;
+    }
+
+    function setSlope2(uint256 newSlope2) external onlyOwner {
+        rateSlope2 = newSlope2;
+    }
+
+    function setOptimalUsageRatio(uint256 newOptimalUsageRatio) external onlyOwner {
+        optimalUsageRatio = newOptimalUsageRatio;
+    }
 }
