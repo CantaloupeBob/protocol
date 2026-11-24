@@ -33,6 +33,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
     function depositCol(address creditor, address colAsset, uint256 amount) public {
         marginPerCreditor[colAsset][creditor] += amount;
+
         IERC20(colAsset).safeTransferFrom(msg.sender, address(this), amount);
     }
 

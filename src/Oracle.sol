@@ -1,4 +1,53 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.30;
 
-contract Oracle {}
+import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+
+contract Oracle is Ownable {
+    error Oracle__InvalidLength();
+    error Oracle__InvalidFeed();
+    error Oracle__StalePrice();
+    error Oracle__InvalidPrice();
+    error Oracle__InvalidTimestamp();
+
+    struct FeedData {
+        address dataFeed;
+        uint256 maxPriceAge;
+    }
+
+    mapping(address token => FeedData) tokenToFeed;
+
+    constructor(address owner, address[] memory tokens, address[] memory dataFeeds, uint256[] memory priceAges)
+        Ownable(owner)
+    {
+        require(tokens.length == dataFeeds.length && tokens.length != priceAges.length, Oracle__InvalidLength());
+
+        for (uint256 i = 0; i < tokens.length; i++) {
+            tokenToFeed[tokens[i]] = FeedData({dataFeed: dataFeeds[i], maxPriceAge: priceAges[i]});
+        }
+    }
+
+    function getPrice(address token) external view returns (uint256) {
+        FeedData memory feedData = tokenToFeed[token];
+        AggregatorV3Interface feed = AggregatorV3Interface(feedData.dataFeed);
+
+        (, int256 answer,, uint256 updatedAt,) = feed.latestRoundData();
+
+        require(answer > 0, Oracle__InvalidPrice());
+        require(updatedAt != 0, Oracle__InvalidTimestamp());
+        require(block.timestamp - updatedAt <= feedData.maxPriceAge, Oracle__StalePrice());
+
+        return uint256(answer) * 10 ** (18 - feed.decimals());
+    }
+
+    function setDataFeed(address token, address feed) external onlyOwner {
+        FeedData storage $ = tokenToFeed[token];
+        $.dataFeed = feed;
+    }
+
+    function setMaxPriceStaleness(address token, uint256 priceAge) external onlyOwner {
+        FeedData storage $ = tokenToFeed[token];
+        $.maxPriceAge = priceAge;
+    }
+}

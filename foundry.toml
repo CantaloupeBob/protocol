@@ -3,8 +3,9 @@ src = "src"
 out = "out"
 libs = ["lib"]
 remappings = [
-  '@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/',
+  "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
   "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",
+  "@chainlink/=lib/chainlink-evm/",
   "@hyper-evm-lib/=lib/hyper-evm-lib"
 ]
 

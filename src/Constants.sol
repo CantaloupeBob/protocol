@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.30;
+
+// Chainlink Price Feeds - HyperEVM
+address constant ETH_PRICE_FEED = 0x017151e74fB3a393673B5B5149F53578c0Fa55B0;
+address constant HYPE_PRICE_FEED = 0xa5a72eF19F82A579431186402425593a559ed352;
+
+// Tokens - HyperEvm
+address constant WETH = 0xA3D68b74bF0528fdD07263c60d6488749044914b;
+address constant WHYPE = 0x5555555555555555555555555555555555555555;
