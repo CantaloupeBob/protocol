@@ -47,7 +47,7 @@ contract AccountFactory is UUPSUpgradeable, Initializable, OwnableUpgradeable {
     }
 
     function setAccountToUser(address newUser) external {
-        require(accountToUser[msg.sender].code.length != 0, AccountFactory__InvalidAccount());
+        require(accountToUser[msg.sender] != address(0), AccountFactory__InvalidAccount());
         accountToUser[msg.sender] = newUser;
     }
 
