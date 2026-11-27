@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IInterestRateStrategy} from "src/interfaces/IInterestRateStrategy.sol";
 
-contract DefaultInterestRateStrategy is IInterestRateStrategy, Ownable {
+contract InterestRateStrategy is IInterestRateStrategy, Ownable {
     uint256 internal constant RAY = 1e27;
 
     uint256 public baseRate;

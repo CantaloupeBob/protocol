@@ -16,7 +16,14 @@ interface IAccount {
     // Can happen when
     // 1: User wants to borrow an available assert
     // The user MUST have enough existing collateral to support the loan
-    function borrow(address debtAsset, uint256 borrowAmount, uint256 marginAmount) external;
+    function borrow(
+        address creditor,
+        address colAsset,
+        address debtAsset,
+        uint256 colAmount,
+        uint256 borrowAmount,
+        uint256 marginAmount
+    ) external;
 
     // Can happen when
     // 1: User wants to repay debt on an existing position

@@ -20,24 +20,9 @@ contract AddressRegistry is IAddressRegistry, UUPSUpgradeable, Initializable, Ow
         _disableInitializers();
     }
 
-    function initialize(
-        address _owner,
-        address _accountFactory,
-        address _oracle,
-        address[] calldata _creditorTokens,
-        address[] calldata _creditors
-    ) external initializer {
+    function initialize(address _owner) external initializer {
         require(_owner != address(0), AddressRegistry__ZA());
-        require(_creditorTokens.length == _creditors.length, AddressRegistry__InvalidLength());
-
         __Ownable_init(_owner);
-
-        accountFactory = _accountFactory;
-        oracle = _oracle;
-
-        for (uint256 i = 0; i < _creditors.length; i++) {
-            creditors[_creditorTokens[i]] = _creditors[i];
-        }
     }
 
     function setAccountFactory(address newFactory) external onlyOwner {
@@ -59,6 +44,22 @@ contract AddressRegistry is IAddressRegistry, UUPSUpgradeable, Initializable, Ow
         address creditor = creditors[token];
         require(creditor != address(0), AddressRegistry__NoCreditor());
         return creditor;
+    }
+
+    function wire(
+        address _accountFactory,
+        address _oracle,
+        address[] calldata _creditorTokens,
+        address[] calldata _creditors
+    ) external onlyOwner {
+        require(_creditorTokens.length == _creditors.length, AddressRegistry__InvalidLength());
+
+        accountFactory = _accountFactory;
+        oracle = _oracle;
+
+        for (uint256 i = 0; i < _creditors.length; i++) {
+            creditors[_creditorTokens[i]] = _creditors[i];
+        }
     }
 
     function _authorizeUpgrade(address newImplementation) internal override onlyOwner {}

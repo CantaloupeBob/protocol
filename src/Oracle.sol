@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IOracle} from "src/interfaces/IOracle.sol";
+import {console} from "forge-std/console.sol";
 
 contract Oracle is IOracle, Ownable {
     error Oracle__InvalidLength();
@@ -17,12 +18,12 @@ contract Oracle is IOracle, Ownable {
         uint256 maxPriceAge;
     }
 
-    mapping(address token => FeedData) tokenToFeed;
+    mapping(address token => FeedData) public tokenToFeed;
 
     constructor(address owner, address[] memory tokens, address[] memory dataFeeds, uint256[] memory priceAges)
         Ownable(owner)
     {
-        require(tokens.length == dataFeeds.length && tokens.length != priceAges.length, Oracle__InvalidLength());
+        require(tokens.length == dataFeeds.length && tokens.length == priceAges.length, Oracle__InvalidLength());
 
         for (uint256 i = 0; i < tokens.length; i++) {
             tokenToFeed[tokens[i]] = FeedData({dataFeed: dataFeeds[i], maxPriceAge: priceAges[i]});

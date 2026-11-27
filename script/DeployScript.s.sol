@@ -5,45 +5,158 @@ import {Script, console} from "forge-std/Script.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
 import {AccountFactory} from "src/AccountFactory.sol";
+import {Account as ProtocolAccount} from "src/Account.sol";
+import {Oracle} from "src/Oracle.sol";
+import {AddressRegistry} from "src/AddressRegistry.sol";
+import {InterestRateStrategy} from "src/InterestRateStrategy.sol";
+import {Creditor} from "src/Creditor.sol";
+
+import {USDC_PRICE_FEED, ETH_PRICE_FEED, HYPE_PRICE_FEED, USDC, WETH, WHYPE} from "src/Constants.sol";
 
 contract DeployScript is Script {
     struct Core {
-        address accountFactoryProxy;
+        address addressRegistryImpl;
+        address addressRegistry;
+        address accountImpl;
         address accountFactoryImpl;
+        address accountFactory;
+        address oracle;
+        address interestRateStrategy;
+        address creditorImpl;
+        address creditor;
     }
 
     Core core;
-
     bool shouldBroadcast;
+    address deployer;
 
     function run() external {
-        deployAccountFactory(true);
+        deployProtocol(true);
     }
 
-    function deployAccountFactory(bool _shouldBroadcast) public {
+    function deployProtocol(bool _shouldBroadcast) public {
         shouldBroadcast = _shouldBroadcast;
-
         (, address sender, address origin) = vm.readCallers();
-        address deployer = shouldBroadcast ? origin : sender;
+        deployer = shouldBroadcast ? origin : sender;
 
-        _broadcast(deployer);
-        address accountFactoryImpl = address(new AccountFactory());
-
-        bytes memory initData = abi.encodeCall(AccountFactory.initialize, (accountFactoryImpl, deployer));
-
-        _broadcast(deployer);
-        address accountFactoryProxy = address(new ERC1967Proxy(accountFactoryImpl, initData));
-
-        core.accountFactoryProxy = accountFactoryProxy;
-        core.accountFactoryProxy = accountFactoryProxy;
+        deployAddressRegistry();
+        deployAccount();
+        deployAccountFactory();
+        deployOracle();
+        deployInterestRateStrategy();
+        deployUSDCCreditor();
+        wireAddressRegistry();
 
         if (shouldBroadcast) {
-            console.log("NestHandler Proxy:", core.accountFactoryProxy);
-            console.log("NestHandler Implementation:", core.accountFactoryImpl);
+            console.log("AddressRegistry Implementation:", core.addressRegistryImpl);
+            console.log("AddressRegistry:", core.addressRegistry);
+            console.log("Account Implementation:", core.accountImpl);
+            console.log("AccountFactory Implementation:", core.accountFactoryImpl);
+            console.log("AccountFactory:", core.accountFactory);
+            console.log("Oracle:", core.oracle);
+            console.log("InterestRateStrategy:", core.interestRateStrategy);
+            console.log("Creditor Implementation:", core.creditorImpl);
+            console.log("Creditor:", core.creditor);
         }
     }
 
-    function _broadcast(address deployer) private {
+    function deployAddressRegistry() public {
+        _broadcast();
+        address registryImpl = address(new AddressRegistry());
+        bytes memory initData = abi.encodeCall(AddressRegistry.initialize, (deployer));
+
+        _broadcast();
+        address registry = address(new ERC1967Proxy(registryImpl, initData));
+
+        core.addressRegistryImpl = registryImpl;
+        core.addressRegistry = registry;
+    }
+
+    function deployAccountFactory() public {
+        _broadcast();
+        address accountFactoryImpl = address(new AccountFactory());
+        bytes memory initData = abi.encodeCall(AccountFactory.initialize, (core.accountImpl, deployer));
+
+        _broadcast();
+        address accountFactory = address(new ERC1967Proxy(accountFactoryImpl, initData));
+
+        core.accountFactory = accountFactory;
+        core.accountFactoryImpl = accountFactoryImpl;
+    }
+
+    function deployAccount() public {
+        _broadcast();
+        address accountImpl = address(new ProtocolAccount(core.addressRegistry));
+        core.accountImpl = accountImpl;
+    }
+
+    function deployOracle() public {
+        address[] memory tokens = new address[](3);
+        tokens[0] = USDC;
+        tokens[1] = WETH;
+        tokens[2] = WHYPE;
+        address[] memory dataFeeds = new address[](3);
+        dataFeeds[0] = USDC_PRICE_FEED;
+        dataFeeds[1] = ETH_PRICE_FEED;
+        dataFeeds[2] = HYPE_PRICE_FEED;
+        uint256[] memory priceAges = new uint256[](3);
+        uint256 oneHour = 3600;
+        priceAges[0] = oneHour * 8;
+        priceAges[1] = oneHour;
+        priceAges[2] = oneHour;
+
+        _broadcast();
+        core.oracle = address(new Oracle(deployer, tokens, dataFeeds, priceAges));
+    }
+
+    function deployInterestRateStrategy() public {
+        _broadcast();
+        // TODO - Determine default deployment params
+        InterestRateStrategy strategy = new InterestRateStrategy(deployer, 10, 1, 2, 80);
+        core.interestRateStrategy = address(strategy);
+    }
+
+    function deployUSDCCreditor() public {
+        _broadcast();
+        address creditorImpl = address(new Creditor(core.addressRegistry));
+
+        uint256 fivePercent = 500;
+        uint256 eightyPercent = 8_000;
+        uint256 seventyFivePercent = 7_500;
+
+        Creditor.InitParams memory params = Creditor.InitParams({
+            name: "USDC-Vault",
+            symbol: "USDC-Vault",
+            asset: USDC,
+            owner: deployer,
+            interestRateStrategy: core.interestRateStrategy,
+            borrowCap: type(uint256).max,
+            depositCap: type(uint256).max,
+            liquidationBonus: fivePercent,
+            liquidationThreshold: eightyPercent,
+            ltv: seventyFivePercent
+        });
+
+        bytes memory initData = abi.encodeCall(Creditor.initialize, (params));
+
+        _broadcast();
+        address creditor = address(new ERC1967Proxy(creditorImpl, initData));
+
+        core.creditor = creditor;
+        core.creditorImpl = creditorImpl;
+    }
+
+    function wireAddressRegistry() public {
+        address[] memory tokens = new address[](1);
+        tokens[0] = USDC;
+        address[] memory creditors = new address[](1);
+        creditors[0] = core.creditor;
+
+        _broadcast();
+        AddressRegistry(core.addressRegistry).wire(core.accountFactory, core.oracle, tokens, creditors);
+    }
+
+    function _broadcast() private {
         if (shouldBroadcast) {
             vm.broadcast(deployer);
         } else {

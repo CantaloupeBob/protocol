@@ -2,6 +2,5 @@
 pragma solidity 0.8.30;
 
 interface ICreditor {
-    // function deposit(uint256 assets, address receiver) external view returns (address);
-
-    }
+    function borrow(address colAsset, uint256 colAmount, uint256 borrowAmount) external;
+}

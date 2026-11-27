@@ -6,12 +6,19 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {CoreWriterLib} from "@hyper-evm-lib/src/CoreWriterLib.sol";
+import {PrecompileLib} from "@hyper-evm-lib/src/PrecompileLib.sol";
+
+import {TOKEN_REGISTRY} from "src/Constants.sol";
 
 import {IAccountFactory} from "src/interfaces/IAccountFactory.sol";
 import {IAccount} from "src/interfaces/IAccount.sol";
 import {IAddressRegistry} from "src/interfaces/IAddressRegistry.sol";
 import {ICreditor} from "src/interfaces/ICreditor.sol";
+import {ITokenRegistry} from "@hyper-evm-lib/src/interfaces/ITokenRegistry.sol";
 
+// AUDIT - Need to validate that the core account exists first before enabling
+// api wallet trading
 contract Account is IAccount, Initializable, OwnableUpgradeable {
     using SafeERC20 for IERC20;
 
@@ -43,7 +50,25 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         IERC20(colAsset).safeTransfer(msg.sender, amount);
     }
 
-    function borrow(address debtAsset, uint256 borrowAmount, uint256 marginAmount) public onlyOwner {}
+    function borrow(
+        address creditor,
+        address colAsset,
+        address debtAsset,
+        uint256 colAmount,
+        uint256 borrowAmount,
+        uint256 marginAmount
+    ) public onlyOwner {
+        ICreditor(creditor).borrow(colAsset, colAmount, borrowAmount);
+        uint256 loanAmount = borrowAmount - marginAmount;
+        IERC20(debtAsset).safeTransfer(msg.sender, loanAmount);
+
+        if (marginAmount > 0) {
+            // AUDIT - Should we validate that the amount is enough to at least open a trade?
+            // Or maybe it doesnt matter since we could just add margin to core in general this
+            // way?
+            CoreWriterLib.bridgeToCore(debtAsset, marginAmount);
+        }
+    }
 
     function repay(address debtAsset, uint256 repayAmount) public {}
 
@@ -54,8 +79,9 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         uint256 borrowAmount,
         uint256 marginAmount
     ) external {
-        depositCol(REGISTRY.resolveCreditor(debtAsset), colAsset, colAmount);
-        borrow(debtAsset, borrowAmount, marginAmount);
+        address creditor = REGISTRY.resolveCreditor(debtAsset);
+        depositCol(creditor, colAsset, colAmount);
+        borrow(creditor, colAsset, debtAsset, colAmount, borrowAmount, marginAmount);
     }
 
     function repayWithdraw(
@@ -69,6 +95,10 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         withdrawCol(REGISTRY.resolveCreditor(debtAsset), colAsset, colAmount);
     }
 
+    function enableTradingOnHlCore(address apiWallet, string memory apiWalletName) external onlyOwner {
+        CoreWriterLib.addApiWallet(apiWallet, apiWalletName);
+    }
+
     function transferOwnership(address newOwner) public override onlyOwner {
         IAccountFactory(REGISTRY.accountFactory()).setAccountToUser(newOwner);
         super.transferOwnership(newOwner);
@@ -78,5 +108,12 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         revert Account__CannotRenounceOwnership();
     }
 
-    // @AUDIT - NEED TO OVERIDE AND UPDATE THE FACTORY USER -> ACCOUNT MAPPING WITH USER CHANGES OWNERSHIP OF THE CONTRACT DIRECTLY
+    function getHlCoreBalances(address tradedAsset, address marginAsset) public view {
+        uint32 marginAssetIdx = ITokenRegistry(TOKEN_REGISTRY).getTokenIndex(marginAsset);
+        uint32 tradedAssetIdx = ITokenRegistry(TOKEN_REGISTRY).getTokenIndex(tradedAsset);
+        PrecompileLib.SpotBalance memory sb = PrecompileLib.spotBalance(address(this), marginAssetIdx);
+        PrecompileLib.AccountMarginSummary memory ams =
+            PrecompileLib.accountMarginSummary(marginAssetIdx, address(this));
+        PrecompileLib.Position memory p = PrecompileLib.position(address(this), tradedAssetIdx);
+    }
 }

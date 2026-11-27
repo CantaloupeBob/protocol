@@ -16,8 +16,14 @@ import {IAddressRegistry} from "src/interfaces/IAddressRegistry.sol";
 import {ICreditor} from "src/interfaces/ICreditor.sol";
 import {IOracle} from "src/interfaces/IOracle.sol";
 
+import {console} from "forge-std/console.sol";
+
+
+
 contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
     using SafeERC20 for IERC20;
+
+    uint256 private constant RAY = 1e27;
 
     error Creditor__ZA();
     error Creditor__DepositCapExceeded();
@@ -87,6 +93,8 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
         liquidationBonus = params.liquidationBonus;
         liquidationThreshold = params.liquidationThreshold;
         ltv = params.ltv;
+        marketState =
+            MarketState({currentBorrowIndex: RAY, currentBorrowRate: 0, lastUpdatedTimestamp: uint40(block.timestamp)});
     }
 
     function borrow(address colToken, uint256 colAmount, uint256 assets) external onlyAccount {
@@ -134,11 +142,14 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
     }
 
     function _validateLTV(address colToken, uint256 colAmount, uint256 assets) private view {
+        // TODO - Need to call into the msg.sender account and determine the Core spot balances
         IOracle oracle = IOracle(REGISTRY.oracle());
         uint256 colPrice = oracle.getPrice(colToken);
         uint256 assetPrice = oracle.getPrice(asset());
-        uint256 colValue = LiqMath.collateralValue(colAmount, colPrice, IERC20Metadata(colToken).decimals());
-        uint256 dValue = LiqMath.debtValue(assets, assetPrice, IERC20Metadata(asset()).decimals());
+        uint256 colUnit = 10 ** uint256(IERC20Metadata(colToken).decimals());
+        uint256 colValue = LiqMath.collateralValue(colAmount, colPrice, colUnit);
+        uint256 debtUnit = 10 ** uint256(IERC20Metadata(asset()).decimals());
+        uint256 dValue = LiqMath.debtValue(assets, assetPrice, debtUnit);
         require(LiqMath.isBorrowAllowed(colValue, dValue, ltv), Creditor__InsufficientColValue());
     }
 

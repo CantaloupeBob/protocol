@@ -34,11 +34,11 @@ contract AccountFactory is UUPSUpgradeable, Initializable, OwnableUpgradeable {
         accountBeacon = new UpgradeableBeacon(address(accountImplementation), owner);
     }
 
-    function createAccount() public returns (address) {
+    function createAccount() external returns (address) {
         address accountAddr =
             address(new BeaconProxy(address(accountBeacon), abi.encodeCall(IAccount.initialize, (msg.sender))));
 
-        require(accountToUser[accountAddr].code.length != 0, AccountFactory__AccountExists());
+        require(accountToUser[accountAddr].code.length == 0, AccountFactory__AccountExists());
 
         accountToUser[accountAddr] = msg.sender;
 
