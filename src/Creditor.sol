@@ -5,25 +5,24 @@ import {ERC4626Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC2
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 import {InterestMath} from "src/libraries/InterestMath.sol";
 import {LiqMath} from "src/libraries/LiqMath.sol";
 
 import {IAccountFactory} from "src/interfaces/IAccountFactory.sol";
+import {IAccount} from "src/interfaces/IAccount.sol";
 import {IInterestRateStrategy} from "src/interfaces/IInterestRateStrategy.sol";
 import {IAddressRegistry} from "src/interfaces/IAddressRegistry.sol";
 import {ICreditor} from "src/interfaces/ICreditor.sol";
 import {IOracle} from "src/interfaces/IOracle.sol";
 
-import {console} from "forge-std/console.sol";
-
-
-
 contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
     using SafeERC20 for IERC20;
 
     uint256 private constant RAY = 1e27;
+    uint256 private constant CORE_USDC_VALUE_SCALE = 1e12;
 
     error Creditor__ZA();
     error Creditor__DepositCapExceeded();
@@ -80,6 +79,10 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
         REGISTRY = IAddressRegistry(addressRegistry);
     }
 
+    function asset() public view override(ERC4626Upgradeable, ICreditor) returns (address) {
+        return super.asset();
+    }
+
     function initialize(InitParams calldata params) external initializer {
         require(params.owner != address(0), Creditor__ZA());
 
@@ -97,10 +100,13 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
             MarketState({currentBorrowIndex: RAY, currentBorrowRate: 0, lastUpdatedTimestamp: uint40(block.timestamp)});
     }
 
-    function borrow(address colToken, uint256 colAmount, uint256 assets) external onlyAccount {
+    function borrow(address colAsset, uint256 assets) external onlyAccount {
         require(assets <= availableAssets(), Creditor__AvailableAssetsExceeded());
         require(assets + totalDebt() <= borrowCap, Creditor__BorrowCapExceeded());
-        _validateLTV(colToken, colAmount, assets);
+
+        uint256 pledgedColAmount = IAccount(msg.sender).marginPerCreditor(colAsset, address(this));
+        uint256 debtAfterBorrow = _currentDebt(msg.sender) + assets;
+        _validateCollateralization(msg.sender, colAsset, pledgedColAmount, debtAfterBorrow, ltv);
 
         uint256 latestBorrowIndex = _accrueInterest();
         uint256 sDebt = InterestMath.toScaledDebt(assets, latestBorrowIndex);
@@ -112,15 +118,14 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
         _updateBorrowRate();
     }
 
-    function repay(address colToken, uint256 colAmount, uint256 assets) external onlyAccount {
+    function repay(uint256 assets) external onlyAccount {
         uint256 latestBorrowIndex = _accrueInterest();
         uint256 sDebt = scaledDebt[msg.sender];
         uint256 actualDebt = InterestMath.toActualDebt(sDebt, latestBorrowIndex);
 
         require(assets <= actualDebt && assets != 0, Creditor__InvalidRepayment());
-        // _validateLTV(colToken, colAmount, assets); // AUDIT - Need to vlidate that the repay amount does not put the loan into liquidation
 
-        uint256 scaledRepayment = InterestMath.rayDiv(assets, latestBorrowIndex);
+        uint256 scaledRepayment = InterestMath.scaledDebtReduction(assets, latestBorrowIndex);
 
         scaledDebt[msg.sender] -= scaledRepayment;
         totalScaledDebt -= scaledRepayment;
@@ -130,27 +135,52 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
     }
 
     function _accrueInterest() private returns (uint256) {
-        MarketState memory market = marketState;
         uint40 time = uint40(block.timestamp);
-        uint40 elapsed = time - market.lastUpdatedTimestamp;
+        uint256 latestBorrowIndex = _currentBorrowIndex();
 
-        marketState.currentBorrowIndex =
-            InterestMath.normalizedBorrowIndex(market.currentBorrowIndex, market.currentBorrowRate, elapsed);
+        marketState.currentBorrowIndex = latestBorrowIndex;
         marketState.lastUpdatedTimestamp = time;
-
-        return marketState.currentBorrowIndex;
+        return latestBorrowIndex;
     }
 
-    function _validateLTV(address colToken, uint256 colAmount, uint256 assets) private view {
-        // TODO - Need to call into the msg.sender account and determine the Core spot balances
+    function _currentBorrowIndex() private view returns (uint256) {
+        MarketState memory market = marketState;
+        uint40 elapsed = uint40(block.timestamp) - market.lastUpdatedTimestamp;
+        return InterestMath.normalizedBorrowIndex(market.currentBorrowIndex, market.currentBorrowRate, elapsed);
+    }
+
+    function _validateCollateralization(
+        address borrower,
+        address colAsset,
+        uint256 pledgedColAmount,
+        uint256 debtAmount,
+        uint256 maxLtv
+    ) private view {
         IOracle oracle = IOracle(REGISTRY.oracle());
-        uint256 colPrice = oracle.getPrice(colToken);
-        uint256 assetPrice = oracle.getPrice(asset());
-        uint256 colUnit = 10 ** uint256(IERC20Metadata(colToken).decimals());
-        uint256 colValue = LiqMath.collateralValue(colAmount, colPrice, colUnit);
-        uint256 debtUnit = 10 ** uint256(IERC20Metadata(asset()).decimals());
-        uint256 dValue = LiqMath.debtValue(assets, assetPrice, debtUnit);
-        require(LiqMath.isBorrowAllowed(colValue, dValue, ltv), Creditor__InsufficientColValue());
+        uint256 colValue = LiqMath.collateralValue(
+            pledgedColAmount, oracle.getPrice(colAsset), 10 ** uint256(IERC20Metadata(colAsset).decimals())
+        );
+        uint256 debtValue =
+            LiqMath.debtValue(debtAmount, oracle.getPrice(asset()), 10 ** uint256(IERC20Metadata(asset()).decimals()));
+
+        (uint256 coreSpotUsdc, int256 perpEquityUsdc) = IAccount(borrower).getHlCoreBalances();
+        colValue += coreSpotUsdc * CORE_USDC_VALUE_SCALE;
+        if (perpEquityUsdc > 0) {
+            colValue += uint256(perpEquityUsdc) * CORE_USDC_VALUE_SCALE;
+        } else if (perpEquityUsdc < 0) {
+            uint256 perpDeficit = uint256(-perpEquityUsdc) * CORE_USDC_VALUE_SCALE;
+            colValue = perpDeficit >= colValue ? 0 : colValue - perpDeficit;
+        }
+
+        require(LiqMath.isBorrowAllowed(colValue, debtValue, maxLtv), Creditor__InsufficientColValue());
+    }
+
+    function validateWithdrawal(address colAsset, uint256 remainingColAmount, uint256 debtAmount)
+        external
+        view
+        onlyAccount
+    {
+        _validateCollateralization(msg.sender, colAsset, remainingColAmount, debtAmount, liquidationThreshold);
     }
 
     function _updateBorrowRate() private {
@@ -162,13 +192,16 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
         return IERC20(asset()).balanceOf(address(this));
     }
 
+    function currentDebt(address borrower) external view override returns (uint256) {
+        return _currentDebt(borrower);
+    }
+
+    function _currentDebt(address borrower) private view returns (uint256) {
+        return InterestMath.toActualDebt(scaledDebt[borrower], _currentBorrowIndex());
+    }
+
     function totalDebt() public view returns (uint256) {
-        MarketState memory market = marketState;
-        uint40 time = uint40(block.timestamp);
-        uint40 elapsed = time - market.lastUpdatedTimestamp;
-        uint256 currentIndex =
-            InterestMath.normalizedBorrowIndex(market.currentBorrowIndex, market.currentBorrowRate, elapsed);
-        return InterestMath.toActualDebt(totalScaledDebt, currentIndex);
+        return InterestMath.toActualDebt(totalScaledDebt, _currentBorrowIndex());
     }
 
     function totalAssets() public view override returns (uint256) {

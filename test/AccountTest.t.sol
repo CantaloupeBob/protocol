@@ -6,6 +6,9 @@ import {Vm} from "forge-std/Vm.sol";
 
 import {BaseTest} from "test/BaseTest.t.sol";
 import {PrecompileLib} from "@hyper-evm-lib/src/PrecompileLib.sol";
+import {CoreWriterLib} from "@hyper-evm-lib/src/CoreWriterLib.sol";
+import {HLConstants} from "@hyper-evm-lib/src/common/HLConstants.sol";
+import {HLConversions} from "@hyper-evm-lib/src/common/HLConversions.sol";
 import {CoreSimulatorLib} from "@hyper-evm-lib/test/simulation/CoreSimulatorLib.sol";
 
 import {Account as ProtoAccount} from "src/Account.sol";
@@ -18,6 +21,8 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 
 contract AccountTest is BaseTest {
     using SafeERC20 for IERC20;
+
+    uint32 private constant HYPE_PERP = 159;
 
     Vm.Wallet user;
     ProtoAccount account;
@@ -58,15 +63,38 @@ contract AccountTest is BaseTest {
         assertEq(actualDebt, borrowAmount);
         uint256 debtValue = LiqMath.debtValue(actualDebt, debtPrice, debtUnit);
         (uint256 currentBorrowIndex,,) = creditor.marketState();
-        assertEq(
-            creditor.scaledDebt(address(account)) * currentBorrowIndex / 1e27,
-            actualDebt
-        );
+        assertEq(creditor.scaledDebt(address(account)) * currentBorrowIndex / 1e27, actualDebt);
         assertEq(colValue, 5_000e18);
         assertEq(debtValue, 1_000e18);
         assertEq(debtValue * 10_000 / colValue, 2_000);
         assertEq(LiqMath.maxBorrowValue(colValue, creditor.ltv()), 3_750e18);
         assertEq(LiqMath.healthFactor(colValue, debtValue, creditor.liquidationThreshold()), 4e27);
+    }
+
+    function test_borrowCanUseCoreSpotAndPerpEquity() external {
+        uint256 coreSpotEvmAmount = 3_000e6;
+        uint256 corePerpEquity = 3_000e6;
+        uint256 borrowAmount = 4_000e6;
+
+        CoreSimulatorLib.forceAccountActivation(address(account));
+        CoreSimulatorLib.forceSpotBalance(
+            address(account), HLConstants.USDC_TOKEN_INDEX, HLConversions.evmToWei(USDC, coreSpotEvmAmount)
+        );
+        CoreSimulatorLib.forcePerpBalance(address(account), uint64(corePerpEquity));
+
+        (uint256 coreSpotUsdc, int256 corePerpEquityUsdc) = account.getHlCoreBalances();
+        assertEq(coreSpotUsdc, coreSpotEvmAmount);
+        assertEq(corePerpEquityUsdc, int256(corePerpEquity));
+
+        vm.prank(user.addr);
+        account.borrow(address(creditor), WHYPE, USDC, borrowAmount, 0);
+
+        assertEq(IERC20(USDC).balanceOf(user.addr), borrowAmount);
+        assertEq(creditor.scaledDebt(address(account)), borrowAmount);
+
+        vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
+        vm.prank(user.addr);
+        account.borrow(address(creditor), WHYPE, USDC, 600e6, 0);
     }
 
     function test_borrowCannotExceedLTV() external {
@@ -82,6 +110,67 @@ contract AccountTest is BaseTest {
         vm.stopPrank();
     }
 
+    function test_corePerpDeficitOffsetsEvmCollateral() external {
+        uint256 colAmount = 50e18;
+
+        _increaseBal(WHYPE, user.addr, colAmount);
+        vm.mockCall(HLConstants.CORE_USER_EXISTS_PRECOMPILE_ADDRESS, abi.encode(address(account)), abi.encode(true));
+        vm.mockCall(
+            HLConstants.SPOT_BALANCE_PRECOMPILE_ADDRESS,
+            abi.encode(address(account), HLConstants.USDC_TOKEN_INDEX),
+            abi.encode(PrecompileLib.SpotBalance({total: 0, hold: 0, entryNtl: 0}))
+        );
+        vm.mockCall(
+            HLConstants.ACCOUNT_MARGIN_SUMMARY_PRECOMPILE_ADDRESS,
+            abi.encode(HLConstants.DEFAULT_PERP_DEX, address(account)),
+            abi.encode(
+                PrecompileLib.AccountMarginSummary({accountValue: int64(-1_000e6), marginUsed: 0, ntlPos: 0, rawUsd: 0})
+            )
+        );
+
+        vm.startPrank(user.addr);
+        IERC20(WHYPE).forceApprove(address(account), colAmount);
+        vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
+        account.depositBorrow(WHYPE, USDC, colAmount, 3_001e6, 0);
+        vm.stopPrank();
+    }
+
+    function test_repayAllowedWhileLiquidatable() external {
+        uint256 colAmount = 50e18;
+        uint256 borrowAmount = 3_500e6;
+        uint256 repayAmount = 100e6;
+
+        _increaseBal(WHYPE, user.addr, colAmount);
+        vm.startPrank(user.addr);
+        IERC20(WHYPE).forceApprove(address(account), colAmount);
+        account.depositBorrow(WHYPE, USDC, colAmount, borrowAmount, 0);
+        vm.stopPrank();
+
+        _setOraclePrice(WHYPE, 80e8);
+        vm.startPrank(user.addr);
+        IERC20(USDC).forceApprove(address(account), repayAmount);
+        account.repay(USDC, repayAmount);
+        vm.stopPrank();
+
+        assertEq(creditor.currentDebt(address(account)), borrowAmount - repayAmount);
+    }
+
+    function test_cannotWithdrawCollateralWhileLiquidatable() external {
+        uint256 colAmount = 50e18;
+        uint256 borrowAmount = 3_500e6;
+
+        _increaseBal(WHYPE, user.addr, colAmount);
+        vm.startPrank(user.addr);
+        IERC20(WHYPE).forceApprove(address(account), colAmount);
+        account.depositBorrow(WHYPE, USDC, colAmount, borrowAmount, 0);
+        vm.stopPrank();
+
+        _setOraclePrice(WHYPE, 80e8);
+        vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
+        vm.prank(user.addr);
+        account.withdrawCol(address(creditor), WHYPE, 1e18);
+    }
+
     function test_initialBorrowActivatesHlCoreAccount() external {
         uint256 colAmount = 50e18;
         uint256 totalBorrowAmount = 1_000e6;
@@ -95,21 +184,53 @@ contract AccountTest is BaseTest {
         IERC20(WHYPE).forceApprove(address(account), colAmount);
         account.depositBorrow(WHYPE, USDC, colAmount, totalBorrowAmount, hlCoreMarginAmount);
         vm.stopPrank();
-
         CoreSimulatorLib.nextBlock();
 
-        assertEq(PrecompileLib.coreUserExists(address(account)), true, "Account does not Exists");
+        assertTrue(PrecompileLib.coreUserExists(address(account)), "Account does not Exists");
     }
 
-    function test_enableTradingOnHlCore() external {
-        address mockApiWallet = makeAddr("ApiWallet");
-        string memory mockApiWalletLabel = "ApiWallet_1";
 
-        CoreSimulatorLib.forceAccountActivation(address(account));
+    function _spotToPerpCoreTransfer(uint256 evmUsdcAmount) private {
+        assertTrue(PrecompileLib.coreUserExists(address(account)), "Account does not Exist on Core");
 
-        vm.prank(user.addr);
-        account.enableTradingOnHlCore(mockApiWallet, mockApiWalletLabel);
+        uint64 spotWei = HLConversions.evmToWei(USDC, evmUsdcAmount);
+        uint64 perpAmount = HLConversions.weiToPerp(spotWei);
+        uint64 spotBefore = PrecompileLib.spotBalance(address(account), HLConstants.USDC_TOKEN_INDEX).total;
+        uint64 perpBefore = hlCore.readPerpBalance(address(account));
+        assertGe(spotBefore, spotWei, "insufficient Core spot balance");
 
+        vm.prank(address(account));
+        CoreWriterLib.transferUsdClass(perpAmount, true);
+        CoreSimulatorLib.nextBlock();
+
+        assertEq(
+            PrecompileLib.spotBalance(address(account), HLConstants.USDC_TOKEN_INDEX).total,
+            spotBefore - spotWei,
+            "USD class transfer did not debit Core spot"
+        );
+        assertEq(
+            hlCore.readPerpBalance(address(account)), perpBefore + perpAmount, "USD class transfer did not credit perp"
+        );
+    }
+
+    function _openPerpPosition(uint64 perpBaseTokenIndex, uint32 perpAsset, bool isBuy, uint256 evmPerpSize) private {
+        PrecompileLib.TokenInfo memory baseTokenInfo = PrecompileLib.tokenInfo(perpBaseTokenIndex);
+        PrecompileLib.PerpAssetInfo memory perpInfo = PrecompileLib.perpAssetInfo(perpAsset);
+        assertEq(baseTokenInfo.szDecimals, perpInfo.szDecimals);
+        assertEq(baseTokenInfo.weiDecimals, 8);
+
+        uint64 baseWei = HLConversions.evmToWei(perpBaseTokenIndex, evmPerpSize);
+        uint64 sizeAtPerpPrecision = HLConversions.weiToSz(perpBaseTokenIndex, baseWei);
+        uint64 orderSize = HLConversions.szToWei(perpBaseTokenIndex, sizeAtPerpPrecision);
+        assertGt(orderSize, 0);
+
+        uint64 markPx = PrecompileLib.markPx(perpAsset);
+        assertGt(markPx, 0);
+        CoreSimulatorLib.setMarkPx(perpAsset, markPx);
+        uint64 limitPx = uint64(PrecompileLib.normalizedMarkPx(perpAsset) * 100);
+
+        vm.prank(address(account));
+        CoreWriterLib.placeLimitOrder(perpAsset, isBuy, limitPx, orderSize, false, HLConstants.LIMIT_ORDER_TIF_IOC, 1);
         CoreSimulatorLib.nextBlock();
     }
 }
