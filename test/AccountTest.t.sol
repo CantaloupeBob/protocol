@@ -189,6 +189,65 @@ contract AccountTest is BaseTest {
         assertTrue(PrecompileLib.coreUserExists(address(account)), "Account does not Exists");
     }
 
+    function test_depositHlCoreMarginToPerpWhenCoreUserExists() external {
+        uint256 amount = 100e6;
+        _increaseBal(USDC, user.addr, amount);
+        CoreSimulatorLib.forceAccountActivation(address(account));
+        CoreSimulatorLib.forceSpotBalance(address(account), HLConstants.USDC_TOKEN_INDEX, 0);
+        CoreSimulatorLib.forcePerpBalance(address(account), 0);
+
+        vm.startPrank(user.addr);
+        IERC20(USDC).forceApprove(address(account), amount);
+        account.depositHlCoreMargin(amount, true);
+        vm.stopPrank();
+        CoreSimulatorLib.nextBlock();
+
+        (uint256 coreSpotUsdc, int256 corePerpEquityUsdc) = account.getHlCoreBalances();
+        assertEq(coreSpotUsdc, 0);
+        assertEq(corePerpEquityUsdc, int256(amount));
+        assertEq(IERC20(USDC).balanceOf(user.addr), 0);
+        assertEq(IERC20(USDC).balanceOf(address(account)), 0);
+    }
+
+    function test_depositHlCoreMarginToSpotWhenCoreUserDoesNotExist() external {
+        uint256 amount = 100e6;
+        uint256 coreAccountActivationFee = 1e6;
+        _increaseBal(USDC, user.addr, amount);
+        assertFalse(PrecompileLib.coreUserExists(address(account)));
+
+        vm.startPrank(user.addr);
+        IERC20(USDC).forceApprove(address(account), amount);
+        account.depositHlCoreMargin(amount, false);
+        vm.stopPrank();
+        CoreSimulatorLib.nextBlock();
+
+        assertTrue(PrecompileLib.coreUserExists(address(account)));
+        (uint256 coreSpotUsdc, int256 corePerpEquityUsdc) = account.getHlCoreBalances();
+        assertEq(coreSpotUsdc, amount - coreAccountActivationFee);
+        assertEq(corePerpEquityUsdc, 0);
+        assertEq(IERC20(USDC).balanceOf(user.addr), 0);
+        assertEq(IERC20(USDC).balanceOf(address(account)), 0);
+    }
+
+    function test_depositHlCoreMarginToSpotWhenPerpNotRequested() external {
+        uint256 amount = 100e6;
+        _increaseBal(USDC, user.addr, amount);
+        CoreSimulatorLib.forceAccountActivation(address(account));
+        CoreSimulatorLib.forceSpotBalance(address(account), HLConstants.USDC_TOKEN_INDEX, 0);
+        CoreSimulatorLib.forcePerpBalance(address(account), 0);
+
+        vm.startPrank(user.addr);
+        IERC20(USDC).forceApprove(address(account), amount);
+        account.depositHlCoreMargin(amount, false);
+        vm.stopPrank();
+        CoreSimulatorLib.nextBlock();
+
+        (uint256 coreSpotUsdc, int256 corePerpEquityUsdc) = account.getHlCoreBalances();
+        assertEq(coreSpotUsdc, amount);
+        assertEq(corePerpEquityUsdc, 0);
+        assertEq(IERC20(USDC).balanceOf(user.addr), 0);
+        assertEq(IERC20(USDC).balanceOf(address(account)), 0);
+    }
 
     function _spotToPerpCoreTransfer(uint256 evmUsdcAmount) private {
         assertTrue(PrecompileLib.coreUserExists(address(account)), "Account does not Exist on Core");

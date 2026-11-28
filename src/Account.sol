@@ -26,6 +26,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     error Account__CannotRenounceOwnership();
     error Account__InvalidCreditor();
     error Account__InsufficientColValue();
+    error Account__CoreNotActivated();
 
     IAddressRegistry immutable REGISTRY;
 
@@ -71,7 +72,13 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         uint256 loanAmount = borrowAmount - marginAmount;
 
         IERC20(debtAsset).safeTransfer(msg.sender, loanAmount);
-        if (marginAmount > 0) CoreWriterLib.bridgeToCore(debtAsset, marginAmount);
+        if (marginAmount > 0) {
+            if (PrecompileLib.coreUserExists(address(this))) {
+                CoreWriterLib.bridgeUsdcToCoreFor(address(this), marginAmount, HLConstants.DEFAULT_PERP_DEX);
+            } else {
+                CoreWriterLib.bridgeToCore(HLConstants.usdc(), marginAmount);
+            }
+        }
     }
 
     function repay(address debtAsset, uint256 repayAmount) public onlyOwner {
@@ -100,8 +107,14 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         withdrawCol(REGISTRY.resolveCreditor(debtAsset), colAsset, colAmount);
     }
 
-    function depositHlCoreMargin(address asset, uint256 amount) external onlyOwner {
-        CoreWriterLib.bridgeToCore(asset, amount);
+    function depositHlCoreMargin(uint256 amount, bool toPerp) external onlyOwner {
+        IERC20(HLConstants.usdc()).safeTransferFrom(msg.sender, address(this), amount);
+        if (toPerp) require(PrecompileLib.coreUserExists(address(this)), Account__CoreNotActivated());
+        if (toPerp) {
+            CoreWriterLib.bridgeUsdcToCoreFor(address(this), amount, HLConstants.DEFAULT_PERP_DEX);
+        } else {
+            CoreWriterLib.bridgeToCore(HLConstants.usdc(), amount);
+        }
     }
 
     function enableTradingOnHlCore(address apiWallet, string memory apiWalletName) external onlyOwner {
