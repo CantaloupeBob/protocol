@@ -232,7 +232,25 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable {
     }
 
     function maxRedeem(address owner) public view override returns (uint256) {
-        return previewRedeem(maxWithdraw(owner));
+        uint256 liquidShares = convertToShares(availableAssets());
+        uint256 ownerShares = balanceOf(owner);
+        return ownerShares >= liquidShares ? liquidShares : ownerShares;
+    }
+
+    /// @dev Utilization changes with every deposit, so accrue at the old rate first and then re-price.
+    function _deposit(address caller, address receiver, uint256 assets, uint256 shares) internal override {
+        _accrueInterest();
+        super._deposit(caller, receiver, assets, shares);
+        _updateBorrowRate();
+    }
+
+    function _withdraw(address caller, address receiver, address owner, uint256 assets, uint256 shares)
+        internal
+        override
+    {
+        _accrueInterest();
+        super._withdraw(caller, receiver, owner, assets, shares);
+        _updateBorrowRate();
     }
 
     function setInterestRateStrategy(address newStrategy) external onlyOwner {

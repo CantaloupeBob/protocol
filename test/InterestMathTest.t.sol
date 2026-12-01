@@ -81,7 +81,7 @@ contract InterestMathTest is Test {
     function testCompoundedInterestThirdOrderTerm() public pure {
         uint256 annualRate = RAY;
         uint256 elapsed = 3;
-        uint256 expectedFactor = 1_000_000_095_129_378_967_826_514_355;
+        uint256 expectedFactor = 1_000_000_095_129_378_967_826_514_356;
         uint256 factor = InterestMath.compoundedInterest(annualRate, elapsed);
 
         assertEq(factor, expectedFactor);
@@ -91,7 +91,7 @@ contract InterestMathTest is Test {
         uint256 storedIndex = RAY;
         uint256 annualRate = RAY;
         uint256 elapsed = 3;
-        uint256 expectedIndex = 1_000_000_095_129_378_967_826_514_355;
+        uint256 expectedIndex = 1_000_000_095_129_378_967_826_514_356;
         uint256 currentIndex = InterestMath.normalizedBorrowIndex(storedIndex, annualRate, elapsed);
 
         uint256 higherStoredIndex = 2 * RAY;

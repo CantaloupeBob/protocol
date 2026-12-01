@@ -44,11 +44,15 @@ library InterestMath {
         if (elapsed == 0 || rate == 0) return RAY;
 
         uint256 ratePerSecond = rate / SECONDS_PER_YEAR;
-        uint256 rateSquared = rayMul(ratePerSecond, ratePerSecond);
-        uint256 rateCubed = rayMul(rateSquared, ratePerSecond);
         uint256 firstTerm = ratePerSecond * elapsed;
-        uint256 secondTerm = Math.mulDiv(rateSquared, elapsed * (elapsed - 1), 2);
-        uint256 thirdTerm = elapsed > 2 ? Math.mulDiv(rateCubed, elapsed * (elapsed - 1) * (elapsed - 2), 6) : 0;
+
+        uint256 rateSquaredRaw = ratePerSecond * ratePerSecond;
+        uint256 secondTerm = Math.mulDiv(rateSquaredRaw, elapsed * (elapsed - 1) / 2, RAY);
+        uint256 thirdTerm = elapsed > 2
+            ? Math.mulDiv(
+                Math.mulDiv(rateSquaredRaw, elapsed * (elapsed - 1) * (elapsed - 2), 6), ratePerSecond, RAY * RAY
+            )
+            : 0;
         return RAY + firstTerm + secondTerm + thirdTerm;
     }
 

@@ -15,7 +15,7 @@ contract InterestRateStrategy is IInterestRateStrategy, Ownable {
     constructor(address owner, uint256 baseBorrowRate, uint256 slope1, uint256 slope2, uint256 optimalUsage)
         Ownable(owner)
     {
-        baseBorrowRate = baseRate;
+        baseRate = baseBorrowRate;
         rateSlope1 = slope1;
         rateSlope2 = slope2;
         optimalUsageRatio = optimalUsage;

@@ -26,6 +26,12 @@ contract DeployScript is Script {
         address creditor;
     }
 
+    // Interest rate model: 4% base, 8% at the 80% kink, 83% at 100% utilization
+    uint256 internal constant RATE_BASE = 0.04e27;
+    uint256 internal constant RATE_SLOPE1 = 0.04e27;
+    uint256 internal constant RATE_SLOPE2 = 0.75e27;
+    uint256 internal constant RATE_OPTIMAL_USAGE = 0.8e27;
+
     Core core;
     bool shouldBroadcast;
     address deployer;
@@ -111,8 +117,8 @@ contract DeployScript is Script {
 
     function deployInterestRateStrategy() public {
         _broadcast();
-        // TODO - Determine default deployment params
-        InterestRateStrategy strategy = new InterestRateStrategy(deployer, 10, 1, 2, 80);
+        InterestRateStrategy strategy =
+            new InterestRateStrategy(deployer, RATE_BASE, RATE_SLOPE1, RATE_SLOPE2, RATE_OPTIMAL_USAGE);
         core.interestRateStrategy = address(strategy);
     }
 
