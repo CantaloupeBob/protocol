@@ -58,7 +58,7 @@ library LiqMath {
     }
 
     /// @notice Determine whether an account is liquidatable.
-    /// @dev Liquidatable when health factor is strictly below 1 RAY.
+    /// @dev Liquidatable once debt reaches or exceeds the liquidation limit (health factor <= 1 RAY).
     function isLiquidatable(uint256 colValue, uint256 dValue, uint256 liquidationThreshold)
         internal
         pure
@@ -68,7 +68,7 @@ library LiqMath {
 
         uint256 liquidationLimit = Math.mulDiv(colValue, liquidationThreshold, BPS);
 
-        return dValue > liquidationLimit;
+        return dValue >= liquidationLimit;
     }
 
     /*//////////////////////////////////////////////////////////////

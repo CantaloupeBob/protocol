@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IOracle} from "src/interfaces/IOracle.sol";
 import {console} from "forge-std/console.sol";
 
@@ -30,7 +31,7 @@ contract Oracle is IOracle, Ownable {
         }
     }
 
-    function getPrice(address token) external view returns (uint256) {
+    function getPrice(address token) public view returns (uint256) {
         FeedData memory feedData = tokenToFeed[token];
         AggregatorV3Interface feed = AggregatorV3Interface(feedData.dataFeed);
 
@@ -41,6 +42,10 @@ contract Oracle is IOracle, Ownable {
         require(block.timestamp - updatedAt <= feedData.maxPriceAge, Oracle__StalePrice());
 
         return uint256(answer) * 10 ** (18 - feed.decimals());
+    }
+
+    function getPriceAndUnit(address token) external view returns (uint256, uint256) {
+        return (getPrice(token), 10 ** uint256(IERC20Metadata(token).decimals()));
     }
 
     function setDataFeed(address token, address feed) external onlyOwner {

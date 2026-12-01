@@ -27,10 +27,16 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     error Account__InvalidCreditor();
     error Account__InsufficientColValue();
     error Account__CoreNotActivated();
+    error Account__NotCreditor();
 
     IAddressRegistry immutable REGISTRY;
 
     mapping(address colAsset => mapping(address creditor => uint256 reserved)) public marginPerCreditor;
+
+    modifier onlyCreditor() {
+        require(REGISTRY.resolveCreditor(ICreditor(msg.sender).asset()) == msg.sender, Account__NotCreditor());
+        _;
+    }
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor(address addressRegistry) {
@@ -115,6 +121,22 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         } else {
             CoreWriterLib.bridgeToCore(HLConstants.usdc(), amount);
         }
+    }
+
+    /// @notice Liquidation hook: moves pledged collateral to the liquidator.
+    function seizeCol(address colAsset, address to, uint256 amount) external onlyCreditor {
+        marginPerCreditor[colAsset][msg.sender] -= amount;
+        IERC20(colAsset).safeTransfer(to, amount);
+    }
+
+    /// @notice Liquidation hook: bridges Core spot USDC back to this account on HyperEVM.
+    function bridgeUsdcToEvm(uint256 amount) external onlyCreditor {
+        CoreWriterLib.bridgeToEvm(HLConstants.usdc(), amount);
+    }
+
+    /// @notice Liquidation hook: pays out USDC held by this account.
+    function sendUsdc(address to, uint256 amount) external onlyCreditor {
+        IERC20(HLConstants.usdc()).safeTransfer(to, amount);
     }
 
     function enableTradingOnHlCore(address apiWallet, string memory apiWalletName) external onlyOwner {
