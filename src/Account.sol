@@ -33,11 +33,6 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
     mapping(address colAsset => mapping(address creditor => uint256 reserved)) public marginPerCreditor;
 
-    modifier onlyCreditor() {
-        require(REGISTRY.resolveCreditor(ICreditor(msg.sender).asset()) == msg.sender, Account__NotCreditor());
-        _;
-    }
-
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor(address addressRegistry) {
         require(addressRegistry != address(0), Account__ZA());
@@ -143,15 +138,6 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         CoreWriterLib.addApiWallet(apiWallet, apiWalletName);
     }
 
-    function transferOwnership(address newOwner) public override onlyOwner {
-        IAccountFactory(REGISTRY.accountFactory()).setAccountToUser(newOwner);
-        super.transferOwnership(newOwner);
-    }
-
-    function renounceOwnership() public view override onlyOwner {
-        revert Account__CannotRenounceOwnership();
-    }
-
     /// @notice Returns available Core USDC spot and net perp equity in EVM USDC units.
     /// @dev The perp equity is signed and includes idle perp margin and net position PnL.
     function getHlCoreBalances() public view returns (uint256, int256) {
@@ -171,5 +157,19 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         int256 perpEquityUsdc = signedAccountValue < 0 ? -int256(perpValueUsdc) : int256(perpValueUsdc);
 
         return (spotUsdc, perpEquityUsdc);
+    }
+
+    function transferOwnership(address newOwner) public override onlyOwner {
+        IAccountFactory(REGISTRY.accountFactory()).setAccountToUser(newOwner);
+        super.transferOwnership(newOwner);
+    }
+
+    function renounceOwnership() public view override onlyOwner {
+        revert Account__CannotRenounceOwnership();
+    }
+
+    modifier onlyCreditor() {
+        require(REGISTRY.resolveCreditor(ICreditor(msg.sender).asset()) == msg.sender, Account__NotCreditor());
+        _;
     }
 }

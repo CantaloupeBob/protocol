@@ -25,6 +25,12 @@ contract AddressRegistry is IAddressRegistry, UUPSUpgradeable, Initializable, Ow
         __Ownable_init(_owner);
     }
 
+    function resolveCreditor(address token) external view returns (address) {
+        address creditor = creditors[token];
+        require(creditor != address(0), AddressRegistry__NoCreditor());
+        return creditor;
+    }
+
     function setAccountFactory(address newFactory) external onlyOwner {
         require(newFactory != address(0), AddressRegistry__ZA());
         accountFactory = newFactory;
@@ -38,12 +44,6 @@ contract AddressRegistry is IAddressRegistry, UUPSUpgradeable, Initializable, Ow
     function setCreditor(address token, address creditor) external onlyOwner {
         require(token != address(0) && creditor != address(0), AddressRegistry__ZA());
         creditors[token] = creditor;
-    }
-
-    function resolveCreditor(address token) external view returns (address) {
-        address creditor = creditors[token];
-        require(creditor != address(0), AddressRegistry__NoCreditor());
-        return creditor;
     }
 
     function wire(
