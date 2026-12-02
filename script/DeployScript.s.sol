@@ -7,11 +7,23 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {AccountFactory} from "src/AccountFactory.sol";
 import {Account as ProtocolAccount} from "src/Account.sol";
 import {Oracle} from "src/Oracle.sol";
+import {PerpOracle} from "src/PerpOracle.sol";
+import {MockBTC} from "src/mocks/MockBTC.sol";
 import {AddressRegistry} from "src/AddressRegistry.sol";
 import {InterestRateStrategy} from "src/InterestRateStrategy.sol";
 import {Creditor} from "src/Creditor.sol";
 
-import {USDC_PRICE_FEED, ETH_PRICE_FEED, HYPE_PRICE_FEED, USDC, WETH, WHYPE} from "src/Constants.sol";
+import {HLConstants} from "@hyper-evm-lib/src/common/HLConstants.sol";
+
+import {
+    USDC_PRICE_FEED,
+    ETH_PRICE_FEED,
+    HYPE_PRICE_FEED,
+    WETH,
+    WHYPE,
+    TESTNET_BTC_PERP_INDEX,
+    isHyperEvmTestnet
+} from "src/Constants.sol";
 
 contract DeployScript is Script {
     struct Core {
@@ -21,6 +33,7 @@ contract DeployScript is Script {
         address accountFactoryImpl;
         address accountFactory;
         address oracle;
+        address mockBtc;
         address interestRateStrategy;
         address creditorImpl;
         address creditor;
@@ -60,6 +73,7 @@ contract DeployScript is Script {
             console.log("AccountFactory Implementation:", core.accountFactoryImpl);
             console.log("AccountFactory:", core.accountFactory);
             console.log("Oracle:", core.oracle);
+            if (core.mockBtc != address(0)) console.log("MockBTC:", core.mockBtc);
             console.log("InterestRateStrategy:", core.interestRateStrategy);
             console.log("Creditor Implementation:", core.creditorImpl);
             console.log("Creditor:", core.creditor);
@@ -97,8 +111,13 @@ contract DeployScript is Script {
     }
 
     function deployOracle() public {
+        if (isHyperEvmTestnet()) {
+            _deployTestnetOracle();
+            return;
+        }
+
         address[] memory tokens = new address[](3);
-        tokens[0] = USDC;
+        tokens[0] = HLConstants.usdc();
         tokens[1] = WETH;
         tokens[2] = WHYPE;
         address[] memory dataFeeds = new address[](3);
@@ -113,6 +132,21 @@ contract DeployScript is Script {
 
         _broadcast();
         core.oracle = address(new Oracle(deployer, tokens, dataFeeds, priceAges));
+    }
+
+    /// @dev Testnet has no Chainlink feeds: USDC is pegged and a freshly deployed MockBTC is priced from the HyperCore BTC perp.
+    function _deployTestnetOracle() internal {
+        address[] memory tokens = new address[](2);
+        tokens[0] = HLConstants.usdc();
+        _broadcast();
+        core.mockBtc = address(new MockBTC());
+        tokens[1] = core.mockBtc;
+        uint32[] memory perpIndexes = new uint32[](2);
+        perpIndexes[0] = type(uint32).max;
+        perpIndexes[1] = TESTNET_BTC_PERP_INDEX;
+
+        _broadcast();
+        core.oracle = address(new PerpOracle(deployer, tokens, perpIndexes));
     }
 
     function deployInterestRateStrategy() public {
@@ -133,7 +167,7 @@ contract DeployScript is Script {
         Creditor.InitParams memory params = Creditor.InitParams({
             name: "USDC-Vault",
             symbol: "USDC-Vault",
-            asset: USDC,
+            asset: HLConstants.usdc(),
             owner: deployer,
             interestRateStrategy: core.interestRateStrategy,
             borrowCap: type(uint256).max,
@@ -154,7 +188,7 @@ contract DeployScript is Script {
 
     function wireAddressRegistry() public {
         address[] memory tokens = new address[](1);
-        tokens[0] = USDC;
+        tokens[0] = HLConstants.usdc();
         address[] memory creditors = new address[](1);
         creditors[0] = core.creditor;
 

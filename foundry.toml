@@ -11,3 +11,4 @@ remappings = [
 
 [rpc_endpoints]
 hyperevm = "${HYPEREVM_RPC_URL}"
+hyperevm_testnet = "${HYPEREVM_TESTNET_RPC_URL}"

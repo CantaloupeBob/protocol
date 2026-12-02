@@ -13,7 +13,6 @@ import {CoreSimulatorLib} from "@hyper-evm-lib/test/simulation/CoreSimulatorLib.
 
 import {Account as ProtoAccount} from "src/Account.sol";
 import {LiqMath} from "src/libraries/LiqMath.sol";
-import {WHYPE, USDC} from "src/Constants.sol";
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
@@ -35,28 +34,28 @@ contract AccountTest is BaseTest {
     }
 
     function test_depositBorrowWithNoHlCoreMargin() external {
-        uint256 colAmount = 50e18;
+        uint256 colAmount = _col(50e18);
         uint256 borrowAmount = 1_000e6;
 
-        _increaseBal(WHYPE, user.addr, colAmount);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
 
         uint256 creditorBalBefore = IERC20(USDC).balanceOf(address(creditor));
 
         vm.startPrank(user.addr);
-        IERC20(WHYPE).forceApprove(address(account), colAmount);
-        account.depositBorrow(WHYPE, USDC, colAmount, borrowAmount, 0);
+        IERC20(COLLATERAL).forceApprove(address(account), colAmount);
+        account.depositBorrow(COLLATERAL, USDC, colAmount, borrowAmount, 0);
         vm.stopPrank();
 
         assertEq(IERC20(USDC).balanceOf(address(account)), 0);
         assertEq(IERC20(USDC).balanceOf(user.addr), borrowAmount);
         assertEq(IERC20(USDC).balanceOf(address(creditor)), creditorBalBefore - borrowAmount);
-        assertEq(IERC20(WHYPE).balanceOf(address(account)), colAmount);
-        assertEq(IERC20(WHYPE).balanceOf(user.addr), 0);
-        assertEq(IERC20(WHYPE).balanceOf(address(creditor)), 0);
+        assertEq(IERC20(COLLATERAL).balanceOf(address(account)), colAmount);
+        assertEq(IERC20(COLLATERAL).balanceOf(user.addr), 0);
+        assertEq(IERC20(COLLATERAL).balanceOf(address(creditor)), 0);
 
-        uint256 colPrice = oracle.getPrice(WHYPE);
+        uint256 colPrice = oracle.getPrice(COLLATERAL);
         uint256 debtPrice = oracle.getPrice(USDC);
-        uint256 colUnit = 10 ** uint256(IERC20Metadata(WHYPE).decimals());
+        uint256 colUnit = 10 ** uint256(IERC20Metadata(COLLATERAL).decimals());
         uint256 debtUnit = 10 ** uint256(IERC20Metadata(USDC).decimals());
         uint256 colValue = LiqMath.collateralValue(colAmount, colPrice, colUnit);
         uint256 actualDebt = creditor.totalDebt();
@@ -87,33 +86,33 @@ contract AccountTest is BaseTest {
         assertEq(corePerpEquityUsdc, int256(corePerpEquity));
 
         vm.prank(user.addr);
-        account.borrow(address(creditor), WHYPE, USDC, borrowAmount, 0);
+        account.borrow(address(creditor), COLLATERAL, USDC, borrowAmount, 0);
 
         assertEq(IERC20(USDC).balanceOf(user.addr), borrowAmount);
         assertEq(creditor.scaledDebt(address(account)), borrowAmount);
 
         vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
         vm.prank(user.addr);
-        account.borrow(address(creditor), WHYPE, USDC, 600e6, 0);
+        account.borrow(address(creditor), COLLATERAL, USDC, 600e6, 0);
     }
 
     function test_borrowCannotExceedLTV() external {
-        uint256 colAmount = 50e18;
+        uint256 colAmount = _col(50e18);
         uint256 borrowAmount = 4_000e6;
 
-        _increaseBal(WHYPE, user.addr, colAmount);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
 
         vm.startPrank(user.addr);
-        IERC20(WHYPE).forceApprove(address(account), colAmount);
+        IERC20(COLLATERAL).forceApprove(address(account), colAmount);
         vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
-        account.depositBorrow(WHYPE, USDC, colAmount, borrowAmount, 0);
+        account.depositBorrow(COLLATERAL, USDC, colAmount, borrowAmount, 0);
         vm.stopPrank();
     }
 
     function test_corePerpDeficitOffsetsEvmCollateral() external {
-        uint256 colAmount = 50e18;
+        uint256 colAmount = _col(50e18);
 
-        _increaseBal(WHYPE, user.addr, colAmount);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
         vm.mockCall(HLConstants.CORE_USER_EXISTS_PRECOMPILE_ADDRESS, abi.encode(address(account)), abi.encode(true));
         vm.mockCall(
             HLConstants.SPOT_BALANCE_PRECOMPILE_ADDRESS,
@@ -129,24 +128,24 @@ contract AccountTest is BaseTest {
         );
 
         vm.startPrank(user.addr);
-        IERC20(WHYPE).forceApprove(address(account), colAmount);
+        IERC20(COLLATERAL).forceApprove(address(account), colAmount);
         vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
-        account.depositBorrow(WHYPE, USDC, colAmount, 3_001e6, 0);
+        account.depositBorrow(COLLATERAL, USDC, colAmount, 3_001e6, 0);
         vm.stopPrank();
     }
 
     function test_repayAllowedWhileLiquidatable() external {
-        uint256 colAmount = 50e18;
+        uint256 colAmount = _col(50e18);
         uint256 borrowAmount = 3_500e6;
         uint256 repayAmount = 100e6;
 
-        _increaseBal(WHYPE, user.addr, colAmount);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
         vm.startPrank(user.addr);
-        IERC20(WHYPE).forceApprove(address(account), colAmount);
-        account.depositBorrow(WHYPE, USDC, colAmount, borrowAmount, 0);
+        IERC20(COLLATERAL).forceApprove(address(account), colAmount);
+        account.depositBorrow(COLLATERAL, USDC, colAmount, borrowAmount, 0);
         vm.stopPrank();
 
-        _setOraclePrice(WHYPE, 80e8);
+        _setOraclePrice(COLLATERAL, 80e8);
         vm.startPrank(user.addr);
         IERC20(USDC).forceApprove(address(account), repayAmount);
         account.repay(USDC, repayAmount);
@@ -156,33 +155,34 @@ contract AccountTest is BaseTest {
     }
 
     function test_cannotWithdrawCollateralWhileLiquidatable() external {
-        uint256 colAmount = 50e18;
+        uint256 colAmount = _col(50e18);
         uint256 borrowAmount = 3_500e6;
 
-        _increaseBal(WHYPE, user.addr, colAmount);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
         vm.startPrank(user.addr);
-        IERC20(WHYPE).forceApprove(address(account), colAmount);
-        account.depositBorrow(WHYPE, USDC, colAmount, borrowAmount, 0);
+        IERC20(COLLATERAL).forceApprove(address(account), colAmount);
+        account.depositBorrow(COLLATERAL, USDC, colAmount, borrowAmount, 0);
         vm.stopPrank();
 
-        _setOraclePrice(WHYPE, 80e8);
+        _setOraclePrice(COLLATERAL, 80e8);
+        uint256 withdrawAmount = _col(1e18);
         vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
         vm.prank(user.addr);
-        account.withdrawCol(address(creditor), WHYPE, 1e18);
+        account.withdrawCol(address(creditor), COLLATERAL, withdrawAmount);
     }
 
     function test_initialBorrowActivatesHlCoreAccount() external {
-        uint256 colAmount = 50e18;
+        uint256 colAmount = _col(50e18);
         uint256 totalBorrowAmount = 1_000e6;
         uint256 hlCoreMarginAmount = totalBorrowAmount / 2;
 
-        _increaseBal(WHYPE, user.addr, colAmount);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
 
         assertEq(PrecompileLib.coreUserExists(address(account)), false, "Account Exists");
 
         vm.startPrank(user.addr);
-        IERC20(WHYPE).forceApprove(address(account), colAmount);
-        account.depositBorrow(WHYPE, USDC, colAmount, totalBorrowAmount, hlCoreMarginAmount);
+        IERC20(COLLATERAL).forceApprove(address(account), colAmount);
+        account.depositBorrow(COLLATERAL, USDC, colAmount, totalBorrowAmount, hlCoreMarginAmount);
         vm.stopPrank();
         CoreSimulatorLib.nextBlock();
 

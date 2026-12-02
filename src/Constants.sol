@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.30;
 
-// Chainlink Price Feeds - HyperEVM
+// Chainlink Price Feeds - HyperEVM mainnet
 address constant USDC_PRICE_FEED = 0xA0Adc43ce7AfE3EE7d7eac3C994E178D0620223B;
 address constant ETH_PRICE_FEED = 0x017151e74fB3a393673B5B5149F53578c0Fa55B0;
 address constant HYPE_PRICE_FEED = 0xa5a72eF19F82A579431186402425593a559ed352;
 
-// Tokens - HyperEvm
-address constant USDC = 0xb88339CB7199b77E23DB6E890353E22632Ba630f;
+// Tokens - HyperEVM mainnet
 address constant WETH = 0xA3D68b74bF0528fdD07263c60d6488749044914b;
 address constant WHYPE = 0x5555555555555555555555555555555555555555;
 
-// HyperEvm USDC Core linked address
-address constant USDC_SYSTEM = 0x6B9E773128f453f5c2C60935Ee2DE2CBc5390A24;
+uint32 constant TESTNET_BTC_PERP_INDEX = 3;
 
-// HyperEvm<>Core Token Registry
-address constant TOKEN_REGISTRY = 0x0b51d1A9098cf8a72C325003F44C194D41d7A85B;
+uint256 constant HYPEREVM_TESTNET_CHAIN_ID = 998;
+
+function isHyperEvmTestnet() view returns (bool) {
+    return block.chainid == HYPEREVM_TESTNET_CHAIN_ID;
+}

@@ -64,3 +64,13 @@ $ forge --help
 $ anvil --help
 $ cast --help
 ```
+
+## Testnet
+
+Deploy to HyperEVM testnet (chain id 998) The script deploys a `MockBTC` token (open `mint`) and a `PerpOracle` that prices it from the HyperCore BTC perp and treats USDC as $1.
+
+Run the test suite against a testnet fork (pin a block to avoid public-RPC rate limits):
+
+```
+TESTNET=true TESTNET_FORK_BLOCK=<block> forge test
+```

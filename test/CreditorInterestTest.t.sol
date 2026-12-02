@@ -8,7 +8,6 @@ import {BaseTest} from "test/BaseTest.t.sol";
 import {Account as ProtoAccount} from "src/Account.sol";
 import {Creditor} from "src/Creditor.sol";
 import {InterestMath} from "src/libraries/InterestMath.sol";
-import {WHYPE, USDC} from "src/Constants.sol";
 
 import {ERC4626Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC4626Upgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -443,7 +442,7 @@ contract CreditorInterestTest is BaseTest {
     function _warp(uint256 secs) private {
         vm.warp(block.timestamp + secs);
         _setOraclePrice(USDC, 1e8);
-        _setOraclePrice(WHYPE, 100e8);
+        _setOraclePrice(COLLATERAL, 100e8);
     }
 
     function _deposit(address lender, uint256 amount) private returns (uint256 shares) {
@@ -455,10 +454,10 @@ contract CreditorInterestTest is BaseTest {
     }
 
     function _borrow(Vm.Wallet memory w, ProtoAccount acct, uint256 amount) private {
-        _increaseBal(WHYPE, w.addr, COLLATERAL_PER_BORROW);
+        _increaseBal(COLLATERAL, w.addr, _col(COLLATERAL_PER_BORROW));
         vm.startPrank(w.addr);
-        IERC20(WHYPE).forceApprove(address(acct), COLLATERAL_PER_BORROW);
-        acct.depositBorrow(WHYPE, USDC, COLLATERAL_PER_BORROW, amount, 0);
+        IERC20(COLLATERAL).forceApprove(address(acct), _col(COLLATERAL_PER_BORROW));
+        acct.depositBorrow(COLLATERAL, USDC, _col(COLLATERAL_PER_BORROW), amount, 0);
         vm.stopPrank();
     }
 
