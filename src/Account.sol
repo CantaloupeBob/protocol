@@ -17,8 +17,6 @@ import {IAccount} from "src/interfaces/IAccount.sol";
 import {IAddressRegistry} from "src/interfaces/IAddressRegistry.sol";
 import {ICreditor} from "src/interfaces/ICreditor.sol";
 
-import {console} from "forge-std/console.sol";
-
 contract Account is IAccount, Initializable, OwnableUpgradeable {
     using SafeERC20 for IERC20;
 
@@ -28,10 +26,17 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     error Account__InsufficientColValue();
     error Account__CoreNotActivated();
     error Account__NotCreditor();
+    error Account__LoanMismatch();
+
+    struct Loan {
+        address creditor;
+        address colAsset;
+        uint256 colAmount;
+    }
 
     IAddressRegistry immutable REGISTRY;
 
-    mapping(address colAsset => mapping(address creditor => uint256 reserved)) public marginPerCreditor;
+    Loan public loan;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor(address addressRegistry) {
@@ -44,8 +49,9 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         __Ownable_init(owner);
     }
 
-    function depositCol(address creditor, address colAsset, uint256 amount) public {
-        marginPerCreditor[colAsset][creditor] += amount;
+    function depositCol(address creditor, address colAsset, uint256 amount) public onlyOwner {
+        _bindLoan(creditor, colAsset);
+        loan.colAmount += amount;
         IERC20(colAsset).safeTransferFrom(msg.sender, address(this), amount);
     }
 
@@ -53,23 +59,21 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         ICreditor market = ICreditor(creditor);
         require(REGISTRY.resolveCreditor(market.asset()) == creditor, Account__InvalidCreditor());
 
-        uint256 pledgedColAmount = marginPerCreditor[colAsset][creditor];
-        require(amount <= pledgedColAmount, Account__InsufficientColValue());
+        require(creditor == loan.creditor && colAsset == loan.colAsset, Account__LoanMismatch());
+        require(amount <= loan.colAmount, Account__InsufficientColValue());
 
         uint256 debt = market.currentDebt(address(this));
         if (amount > 0 && debt > 0) {
-            market.validateWithdrawal(colAsset, pledgedColAmount - amount, debt);
+            market.validateWithdrawal(loan.colAmount - amount, debt);
         }
 
-        marginPerCreditor[colAsset][creditor] -= amount;
+        loan.colAmount -= amount;
         IERC20(colAsset).safeTransfer(msg.sender, amount);
     }
 
-    function borrow(address creditor, address colAsset, address debtAsset, uint256 borrowAmount, uint256 marginAmount)
-        public
-        onlyOwner
-    {
-        ICreditor(creditor).borrow(colAsset, borrowAmount);
+    function borrow(address creditor, address debtAsset, uint256 borrowAmount, uint256 marginAmount) public onlyOwner {
+        require(creditor == loan.creditor && debtAsset == ICreditor(creditor).asset(), Account__LoanMismatch());
+        ICreditor(creditor).borrow(borrowAmount);
         uint256 loanAmount = borrowAmount - marginAmount;
 
         IERC20(debtAsset).safeTransfer(msg.sender, loanAmount);
@@ -82,8 +86,10 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         }
     }
 
+    /// @param repayAmount Pass `type(uint256).max` to repay the full debt, including interest accrued up to this block.
     function repay(address debtAsset, uint256 repayAmount) public onlyOwner {
         address creditor = REGISTRY.resolveCreditor(debtAsset);
+        if (repayAmount == type(uint256).max) repayAmount = ICreditor(creditor).currentDebt(address(this));
         IERC20(debtAsset).safeTransferFrom(msg.sender, address(this), repayAmount);
         IERC20(debtAsset).forceApprove(creditor, repayAmount);
         ICreditor(creditor).repay(repayAmount);
@@ -98,7 +104,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     ) external {
         address creditor = REGISTRY.resolveCreditor(debtAsset);
         depositCol(creditor, colAsset, colAmount);
-        borrow(creditor, colAsset, debtAsset, borrowAmount, marginAmount);
+        borrow(creditor, debtAsset, borrowAmount, marginAmount);
     }
 
     function repayWithdraw(address colAsset, address debtAsset, uint256 colAmount, uint256 repayAmount, uint256)
@@ -119,14 +125,30 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     }
 
     /// @notice Liquidation hook: moves pledged collateral to the liquidator.
-    function seizeCol(address colAsset, address to, uint256 amount) external onlyCreditor {
-        marginPerCreditor[colAsset][msg.sender] -= amount;
-        IERC20(colAsset).safeTransfer(to, amount);
+    function seizeCol(address to, uint256 amount) external onlyCreditor {
+        require(msg.sender == loan.creditor, Account__LoanMismatch());
+        loan.colAmount -= amount;
+        IERC20(loan.colAsset).safeTransfer(to, amount);
     }
 
     /// @notice Liquidation hook: bridges Core spot USDC back to this account on HyperEVM.
     function bridgeUsdcToEvm(uint256 amount) external onlyCreditor {
         CoreWriterLib.bridgeToEvm(HLConstants.usdc(), amount);
+    }
+
+    /// @notice Perp balance that isn't backing open positions (account value minus margin used).
+    function freePerp() public view returns (uint64) {
+        if (!PrecompileLib.coreUserExists(address(this))) return 0;
+        PrecompileLib.AccountMarginSummary memory summary =
+            PrecompileLib.accountMarginSummary(HLConstants.DEFAULT_PERP_DEX, address(this));
+        if (summary.accountValue <= 0 || uint64(summary.accountValue) <= summary.marginUsed) return 0;
+        return uint64(summary.accountValue) - summary.marginUsed;
+    }
+
+    /// @notice Liquidation hook: moves free perp balance to Core spot.
+    function sweepPerpToSpot() external onlyCreditor returns (uint64 swept) {
+        swept = freePerp();
+        if (swept > 0) CoreWriterLib.transferUsdClass(swept, false);
     }
 
     /// @notice Liquidation hook: pays out USDC held by this account.
@@ -166,6 +188,20 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
     function renounceOwnership() public view override onlyOwner {
         revert Account__CannotRenounceOwnership();
+    }
+
+    /// @dev An account has a single loan. Its creditor and collateral asset can only change once it has no collateral and no debt.
+    function _bindLoan(address creditor, address colAsset) private {
+        require(REGISTRY.resolveCreditor(ICreditor(creditor).asset()) == creditor, Account__InvalidCreditor());
+        if (loan.creditor == creditor && loan.colAsset == colAsset) return;
+
+        require(
+            loan.colAmount == 0
+                && (loan.creditor == address(0) || ICreditor(loan.creditor).currentDebt(address(this)) == 0),
+            Account__LoanMismatch()
+        );
+        loan.creditor = creditor;
+        loan.colAsset = colAsset;
     }
 
     modifier onlyCreditor() {

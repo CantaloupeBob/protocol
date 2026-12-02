@@ -44,11 +44,53 @@ contract LiquidationTest is BaseTest {
         );
     }
 
+    function test_stuckLiquidationIsWrittenOffAfterTimeout() external {
+        _openLoan(0, 0);
+        _setCoreSpot(5_000e6);
+        vm.prank(user.addr);
+        account.borrow(address(creditor), USDC, 3_700e6, 0);
+        CoreSimulatorLib.forceSpotBalance(
+            address(account), HLConstants.USDC_TOKEN_INDEX, HLConversions.evmToWei(USDC, 4_600e6)
+        );
+        vm.prank(liquidator);
+        creditor.liquidate(address(account));
+
+        CoreSimulatorLib.forceSpotBalance(address(account), HLConstants.USDC_TOKEN_INDEX, 0);
+        vm.expectRevert(bytes4(keccak256("Creditor__InsufficientLiquidationFunds()")));
+        creditor.settleLiquidation(address(account));
+
+        vm.warp(block.timestamp + creditor.LIQUIDATION_TIMEOUT());
+        uint256 assetsBefore = creditor.totalAssets();
+        uint256 debt = creditor.currentDebt(address(account));
+        creditor.settleLiquidation(address(account));
+
+        assertEq(creditor.currentDebt(address(account)), 0);
+        assertApproxEqAbs(creditor.totalAssets(), assetsBefore - debt, 10);
+        (address liq,,,) = creditor.liquidations(address(account));
+        assertEq(liq, address(0));
+    }
+
+    function test_timeoutWriteOffRequiresBridgeableCoreFundsToBeBridgedFirst() external {
+        _openLoan(0, 0);
+        _setCoreSpot(5_000e6);
+        vm.prank(user.addr);
+        account.borrow(address(creditor), USDC, 3_700e6, 0);
+        CoreSimulatorLib.forceSpotBalance(
+            address(account), HLConstants.USDC_TOKEN_INDEX, HLConversions.evmToWei(USDC, 4_600e6)
+        );
+        vm.prank(liquidator);
+        creditor.liquidate(address(account));
+
+        vm.warp(block.timestamp + creditor.LIQUIDATION_TIMEOUT());
+        vm.expectRevert(bytes4(keccak256("Creditor__BridgeFirst()")));
+        creditor.settleLiquidation(address(account));
+    }
+
     function test_cannotLiquidateHealthyLoan() external {
         _openLoan(_col(50e18), 3_000e6);
         vm.prank(liquidator);
         vm.expectRevert(bytes4(keccak256("Creditor__NotLiquidatable()")));
-        creditor.liquidate(address(account), COLLATERAL);
+        creditor.liquidate(address(account));
     }
 
     // Case 1: all collateral on EVM, synchronous
@@ -58,14 +100,15 @@ contract LiquidationTest is BaseTest {
 
         uint256 poolBefore = IERC20(USDC).balanceOf(address(creditor));
         vm.prank(liquidator);
-        creditor.liquidate(address(account), COLLATERAL);
+        creditor.liquidate(address(account));
 
         assertEq(creditor.currentDebt(address(account)), 0);
         assertEq(IERC20(USDC).balanceOf(address(creditor)), poolBefore + 3_500e6);
         // 3500 * 1.05 / 80 = 45.9375 COLLATERAL
         assertEq(IERC20(COLLATERAL).balanceOf(liquidator), _col(45.9375e18));
-        assertEq(account.marginPerCreditor(COLLATERAL, address(creditor)), _col(50e18 - 45.9375e18));
-        (address liq,,) = creditor.liquidations(address(account));
+        (,, uint256 colAmount) = account.loan();
+        assertEq(colAmount, _col(50e18 - 45.9375e18));
+        (address liq,,,) = creditor.liquidations(address(account));
         assertEq(liq, address(0));
     }
 
@@ -74,7 +117,7 @@ contract LiquidationTest is BaseTest {
         _openLoan(0, 0);
         _setCoreSpot(5_000e6);
         vm.prank(user.addr);
-        account.borrow(address(creditor), COLLATERAL, USDC, 3_700e6, 0);
+        account.borrow(address(creditor), USDC, 3_700e6, 0);
         // push the loan over the threshold: Core value falls to 4_600
         CoreSimulatorLib.forceSpotBalance(
             address(account), HLConstants.USDC_TOKEN_INDEX, HLConversions.evmToWei(USDC, 4_600e6)
@@ -82,16 +125,16 @@ contract LiquidationTest is BaseTest {
 
         uint256 liquidatorBefore = IERC20(USDC).balanceOf(liquidator);
         vm.prank(liquidator);
-        creditor.liquidate(address(account), COLLATERAL);
+        creditor.liquidate(address(account));
         assertEq(IERC20(USDC).balanceOf(liquidator), liquidatorBefore);
-        (address liq,, uint256 bonus) = creditor.liquidations(address(account));
+        (address liq,, uint256 bonus,) = creditor.liquidations(address(account));
         assertEq(liq, liquidator);
         assertApproxEqAbs(bonus, 185e6, 100);
 
         // blocked while in liquidation
         vm.prank(liquidator);
         vm.expectRevert(bytes4(keccak256("Creditor__InLiquidation()")));
-        creditor.liquidate(address(account), COLLATERAL);
+        creditor.liquidate(address(account));
 
         // settling before the bridge lands reverts
         vm.expectRevert(bytes4(keccak256("Creditor__InsufficientLiquidationFunds()")));
@@ -116,13 +159,13 @@ contract LiquidationTest is BaseTest {
 
         uint256 poolBefore = IERC20(USDC).balanceOf(address(creditor));
         vm.prank(liquidator);
-        creditor.liquidate(address(account), COLLATERAL);
+        creditor.liquidate(address(account));
 
         // EVM leg: all 20 COLLATERAL sold at oracle value (1500 USDC)
         assertEq(IERC20(COLLATERAL).balanceOf(liquidator), _col(20e18));
         assertEq(IERC20(USDC).balanceOf(address(creditor)), poolBefore + 1_500e6);
         assertApproxEqAbs(creditor.currentDebt(address(account)), 1_500e6, 100);
-        (address liq,, uint256 bonus) = creditor.liquidations(address(account));
+        (address liq,, uint256 bonus,) = creditor.liquidations(address(account));
         assertEq(liq, liquidator);
         assertApproxEqAbs(bonus, 150e6, 100);
 
@@ -135,14 +178,37 @@ contract LiquidationTest is BaseTest {
         assertEq(creditor.currentDebt(address(account)), 0);
     }
 
-    function test_asyncLiquidationRevertsIfCoreCannotCoverRemainder() external {
+    function test_underwaterLoanCanBeLiquidatedAndRemainderWrittenOff() external {
         _setCoreSpot(1_000e6);
         _openLoan(_col(20e18), 2_200e6);
-        _setOraclePrice(COLLATERAL, 50e8); // 1000 + 1000 = 2000, limit 1600 < 2200
-        // remaining debt after EVM sale = 1200 > 1000 core -> reverts, pool not left short
+        _setOraclePrice(COLLATERAL, 50e8);
+
         vm.prank(liquidator);
-        vm.expectRevert(bytes4(keccak256("Creditor__InsufficientLiquidationFunds()")));
-        creditor.liquidate(address(account), COLLATERAL);
+        creditor.liquidate(address(account));
+        assertEq(IERC20(COLLATERAL).balanceOf(liquidator), _col(20e18));
+        assertApproxEqAbs(creditor.currentDebt(address(account)), 1_200e6, 100);
+
+        creditor.bridgeLiquidationFunds(address(account));
+        CoreSimulatorLib.nextBlock();
+        vm.warp(block.timestamp + creditor.LIQUIDATION_TIMEOUT());
+        creditor.settleLiquidation(address(account));
+        assertEq(creditor.currentDebt(address(account)), 0);
+    }
+
+    function test_writeOffBlockedWhileFreePerpBalanceRemains() external {
+        _openLoan(0, 0);
+        _setCoreSpot(5_000e6);
+        vm.prank(user.addr);
+        account.borrow(address(creditor), USDC, 3_700e6, 0);
+        CoreSimulatorLib.forceSpotBalance(address(account), HLConstants.USDC_TOKEN_INDEX, 0);
+        CoreSimulatorLib.forcePerpBalance(address(account), 4_000e6);
+        vm.prank(liquidator);
+        creditor.liquidate(address(account));
+
+        vm.warp(block.timestamp + creditor.LIQUIDATION_TIMEOUT());
+        assertGt(account.freePerp(), 0);
+        vm.expectRevert(bytes4(keccak256("Creditor__BridgeFirst()")));
+        creditor.settleLiquidation(address(account));
     }
 
     // EVM covers the debt and part of the bonus; Core pays the bonus remainder
@@ -152,11 +218,11 @@ contract LiquidationTest is BaseTest {
         _setOraclePrice(COLLATERAL, 71e8); // evm 3550: debt 3500 + 50 of the 175 bonus
 
         vm.prank(liquidator);
-        creditor.liquidate(address(account), COLLATERAL);
+        creditor.liquidate(address(account));
 
         assertEq(IERC20(COLLATERAL).balanceOf(liquidator), _col(50e18));
         assertEq(creditor.currentDebt(address(account)), 0);
-        (address liq,, uint256 bonus) = creditor.liquidations(address(account));
+        (address liq,, uint256 bonus,) = creditor.liquidations(address(account));
         assertEq(liq, liquidator);
         assertApproxEqAbs(bonus, 125e6, 100);
 

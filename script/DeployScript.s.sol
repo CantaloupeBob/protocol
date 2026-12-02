@@ -139,7 +139,7 @@ contract DeployScript is Script {
         address[] memory tokens = new address[](2);
         tokens[0] = HLConstants.usdc();
         _broadcast();
-        core.mockBtc = address(new MockBTC());
+        core.mockBtc = address(new MockBTC(deployer));
         tokens[1] = core.mockBtc;
         uint32[] memory perpIndexes = new uint32[](2);
         perpIndexes[0] = type(uint32).max;

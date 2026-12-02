@@ -12,6 +12,7 @@ import {HLConversions} from "@hyper-evm-lib/src/common/HLConversions.sol";
 import {CoreSimulatorLib} from "@hyper-evm-lib/test/simulation/CoreSimulatorLib.sol";
 
 import {Account as ProtoAccount} from "src/Account.sol";
+import {Creditor} from "src/Creditor.sol";
 import {LiqMath} from "src/libraries/LiqMath.sol";
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -85,15 +86,17 @@ contract AccountTest is BaseTest {
         assertEq(coreSpotUsdc, coreSpotEvmAmount);
         assertEq(corePerpEquityUsdc, int256(corePerpEquity));
 
-        vm.prank(user.addr);
-        account.borrow(address(creditor), COLLATERAL, USDC, borrowAmount, 0);
+        vm.startPrank(user.addr);
+        account.depositCol(address(creditor), COLLATERAL, 0);
+        account.borrow(address(creditor), USDC, borrowAmount, 0);
+        vm.stopPrank();
 
         assertEq(IERC20(USDC).balanceOf(user.addr), borrowAmount);
         assertEq(creditor.scaledDebt(address(account)), borrowAmount);
 
         vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
         vm.prank(user.addr);
-        account.borrow(address(creditor), COLLATERAL, USDC, 600e6, 0);
+        account.borrow(address(creditor), USDC, 600e6, 0);
     }
 
     function test_borrowCannotExceedLTV() external {
@@ -169,6 +172,56 @@ contract AccountTest is BaseTest {
         vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
         vm.prank(user.addr);
         account.withdrawCol(address(creditor), COLLATERAL, withdrawAmount);
+    }
+
+    function test_cannotWithdrawPastLtvEvenIfAboveLiquidationThreshold() external {
+        _increaseBal(COLLATERAL, user.addr, _col(50e18));
+        vm.startPrank(user.addr);
+        IERC20(COLLATERAL).forceApprove(address(account), type(uint256).max);
+        account.depositBorrow(COLLATERAL, USDC, _col(50e18), 3_000e6, 0);
+
+        uint256 tooMuch = _col(11e18);
+        uint256 allowed = _col(10e18);
+        vm.expectRevert(bytes4(keccak256("Creditor__InsufficientColValue()")));
+        account.withdrawCol(address(creditor), COLLATERAL, tooMuch);
+
+        account.withdrawCol(address(creditor), COLLATERAL, allowed);
+        vm.stopPrank();
+    }
+
+    function test_loanCollateralIsFixedWhileCollateralOrDebtRemains() external {
+        uint256 colAmount = _col(50e18);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
+        vm.startPrank(user.addr);
+        IERC20(COLLATERAL).forceApprove(address(account), type(uint256).max);
+        account.depositBorrow(COLLATERAL, USDC, colAmount, 1_000e6, 0);
+
+        vm.expectRevert(bytes4(keccak256("Account__LoanMismatch()")));
+        account.depositCol(address(creditor), USDC, 1);
+        vm.expectRevert(bytes4(keccak256("Account__LoanMismatch()")));
+        account.borrow(address(0xBEEF), USDC, 1, 0);
+        vm.expectRevert(bytes4(keccak256("Account__LoanMismatch()")));
+        account.withdrawCol(address(creditor), USDC, 0);
+
+        IERC20(USDC).forceApprove(address(account), type(uint256).max);
+        _increaseBal(USDC, user.addr, 1_000e6);
+        account.repayWithdraw(COLLATERAL, USDC, colAmount, 1_000e6, 0);
+        vm.stopPrank();
+
+        (, address boundAsset, uint256 boundAmount) = account.loan();
+        assertEq(boundAsset, COLLATERAL);
+        assertEq(boundAmount, 0);
+    }
+
+    function test_depositColIsOwnerOnly() external {
+        address stranger = makeAddr("stranger");
+        uint256 amount = _col(1e18);
+        _increaseBal(COLLATERAL, stranger, amount);
+        vm.startPrank(stranger);
+        IERC20(COLLATERAL).forceApprove(address(account), type(uint256).max);
+        vm.expectRevert();
+        account.depositCol(address(creditor), COLLATERAL, amount);
+        vm.stopPrank();
     }
 
     function test_initialBorrowActivatesHlCoreAccount() external {
@@ -291,5 +344,49 @@ contract AccountTest is BaseTest {
         vm.prank(address(account));
         CoreWriterLib.placeLimitOrder(perpAsset, isBuy, limitPx, orderSize, false, HLConstants.LIMIT_ORDER_TIF_IOC, 1);
         CoreSimulatorLib.nextBlock();
+    }
+
+    function test_repayMaxClearsDebtIncludingAccruedInterest() external {
+        uint256 colAmount = _col(50e18);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
+        vm.startPrank(user.addr);
+        IERC20(COLLATERAL).forceApprove(address(account), type(uint256).max);
+        account.depositBorrow(COLLATERAL, USDC, colAmount, 1_000e6, 0);
+
+        vm.warp(block.timestamp + 90 days);
+        uint256 debt = creditor.currentDebt(address(account));
+        assertGt(debt, 1_000e6);
+
+        _increaseBal(USDC, user.addr, debt);
+        IERC20(USDC).forceApprove(address(account), type(uint256).max);
+        account.repayWithdraw(COLLATERAL, USDC, colAmount, type(uint256).max, 0);
+        vm.stopPrank();
+
+        assertEq(creditor.scaledDebt(address(account)), 0);
+        assertEq(IERC20(COLLATERAL).balanceOf(user.addr), colAmount);
+    }
+
+    function test_creditorUpgradeIsOwnerOnly() external {
+        address newImpl = address(new Creditor(address(addressRegistry)));
+        address creditorOwner = creditor.owner();
+
+        vm.expectRevert();
+        creditor.upgradeToAndCall(newImpl, "");
+
+        vm.prank(creditorOwner);
+        creditor.upgradeToAndCall(newImpl, "");
+        assertEq(creditor.owner(), creditorOwner);
+    }
+
+    function test_borrowMustUseCreditorAsset() external {
+        uint256 colAmount = _col(50e18);
+        _increaseBal(COLLATERAL, user.addr, colAmount);
+        vm.startPrank(user.addr);
+        IERC20(COLLATERAL).forceApprove(address(account), colAmount);
+        account.depositCol(address(creditor), COLLATERAL, colAmount);
+
+        vm.expectRevert(bytes4(keccak256("Account__LoanMismatch()")));
+        account.borrow(address(creditor), COLLATERAL, 1e6, 0);
+        vm.stopPrank();
     }
 }
