@@ -27,6 +27,9 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     error Account__CoreNotActivated();
     error Account__NotCreditor();
     error Account__LoanMismatch();
+    error Account__ZeroAmount();
+    error Account__InsufficientCoreBalance();
+    error Account__InLiquidation();
 
     struct Loan {
         address creditor;
@@ -34,9 +37,16 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         uint256 colAmount;
     }
 
+    /// @notice How long a Core -> EVM bridge counts as already withdrawn. CoreWriter actions land asynchronously, so
+    /// until then the Core precompiles still show the old balance; without this, a borrower could bridge out and
+    /// borrow (or bridge out twice) against the same Core funds in one transaction.
+    uint256 public constant CORE_EXIT_WINDOW = 1 minutes;
+
     IAddressRegistry immutable REGISTRY;
 
     Loan public loan;
+    uint256 private pendingCoreExit;
+    uint40 private pendingCoreExitAt;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor(address addressRegistry) {
@@ -53,6 +63,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         _bindLoan(creditor, colAsset);
         loan.colAmount += amount;
         IERC20(colAsset).safeTransferFrom(msg.sender, address(this), amount);
+        emit CollateralDeposited(creditor, colAsset, amount);
     }
 
     function withdrawCol(address creditor, address colAsset, uint256 amount) public onlyOwner {
@@ -69,6 +80,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
         loan.colAmount -= amount;
         IERC20(colAsset).safeTransfer(msg.sender, amount);
+        emit CollateralWithdrawn(creditor, colAsset, amount);
     }
 
     function borrow(address creditor, address debtAsset, uint256 borrowAmount, uint256 marginAmount) public onlyOwner {
@@ -77,13 +89,16 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         uint256 loanAmount = borrowAmount - marginAmount;
 
         IERC20(debtAsset).safeTransfer(msg.sender, loanAmount);
+        bool marginToPerp;
         if (marginAmount > 0) {
-            if (PrecompileLib.coreUserExists(address(this))) {
+            marginToPerp = PrecompileLib.coreUserExists(address(this));
+            if (marginToPerp) {
                 CoreWriterLib.bridgeUsdcToCoreFor(address(this), marginAmount, HLConstants.DEFAULT_PERP_DEX);
             } else {
                 CoreWriterLib.bridgeToCore(HLConstants.usdc(), marginAmount);
             }
         }
+        emit Borrowed(creditor, borrowAmount, marginAmount, marginToPerp);
     }
 
     /// @param repayAmount Pass `type(uint256).max` to repay the full debt, including interest accrued up to this block.
@@ -93,6 +108,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         IERC20(debtAsset).safeTransferFrom(msg.sender, address(this), repayAmount);
         IERC20(debtAsset).forceApprove(creditor, repayAmount);
         ICreditor(creditor).repay(repayAmount);
+        emit Repaid(creditor, repayAmount);
     }
 
     function depositBorrow(
@@ -122,6 +138,47 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         } else {
             CoreWriterLib.bridgeToCore(HLConstants.usdc(), amount);
         }
+        emit HlCoreMarginDeposited(amount, toPerp);
+    }
+
+    /// @notice Moves Core perp USDC that isn't backing open positions to Core spot. `amount` has 6 decimals.
+    /// @dev Lands asynchronously; bridge to EVM with `bridgeHlCoreToEvm` once the spot balance shows up.
+    /// Value-neutral for the loan (Core spot and perp equity both count as collateral), so no LTV check.
+    function withdrawPerpToSpot(uint64 amount) external onlyOwner {
+        require(amount > 0, Account__ZeroAmount());
+        require(amount <= freePerp(), Account__InsufficientCoreBalance());
+        CoreWriterLib.transferUsdClass(amount, false);
+        emit HlCorePerpToSpot(amount);
+    }
+
+    /// @notice Bridges Core spot USDC to this account's HyperEVM balance. `amount` is in EVM USDC units.
+    /// @dev Lands asynchronously. Collect it with `withdrawUsdc`. With debt outstanding, the loan must stay within LTV
+    /// without these funds. CoreWriter's bridge needs the account to hold a little HYPE on Core to pay transfer gas.
+    function bridgeHlCoreToEvm(uint256 amount) external onlyOwner {
+        require(amount > 0, Account__ZeroAmount());
+        (uint256 spotUsdc,) = getHlCoreBalances();
+        require(amount <= spotUsdc, Account__InsufficientCoreBalance());
+
+        address creditor = loan.creditor;
+        if (creditor != address(0)) {
+            uint256 debt = ICreditor(creditor).currentDebt(address(this));
+            if (debt > 0) ICreditor(creditor).validateCoreWithdrawal(amount, debt);
+        }
+
+        pendingCoreExit = _pendingCoreExit() + amount;
+        pendingCoreExitAt = uint40(block.timestamp);
+        CoreWriterLib.bridgeToEvm(HLConstants.usdc(), amount);
+        emit HlCoreBridgedToEvm(amount);
+    }
+
+    /// @notice Sends USDC held by this account on HyperEVM (e.g. bridged back from Core) to the owner, who can then
+    /// use it in `repay`. Blocked while the loan is being liquidated, since that USDC backs the liquidation.
+    function withdrawUsdc(uint256 amount) external onlyOwner {
+        require(amount > 0, Account__ZeroAmount());
+        address creditor = loan.creditor;
+        require(creditor == address(0) || !ICreditor(creditor).isInLiquidation(address(this)), Account__InLiquidation());
+        IERC20(HLConstants.usdc()).safeTransfer(msg.sender, amount);
+        emit UsdcWithdrawn(msg.sender, amount);
     }
 
     /// @notice Liquidation hook: moves pledged collateral to the liquidator.
@@ -129,11 +186,13 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         require(msg.sender == loan.creditor, Account__LoanMismatch());
         loan.colAmount -= amount;
         IERC20(loan.colAsset).safeTransfer(to, amount);
+        emit CollateralSeized(to, amount);
     }
 
     /// @notice Liquidation hook: bridges Core spot USDC back to this account on HyperEVM.
     function bridgeUsdcToEvm(uint256 amount) external onlyCreditor {
         CoreWriterLib.bridgeToEvm(HLConstants.usdc(), amount);
+        emit HlCoreBridgedToEvm(amount);
     }
 
     /// @notice Perp balance that isn't backing open positions (account value minus margin used).
@@ -148,7 +207,10 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     /// @notice Liquidation hook: moves free perp balance to Core spot.
     function sweepPerpToSpot() external onlyCreditor returns (uint64 swept) {
         swept = freePerp();
-        if (swept > 0) CoreWriterLib.transferUsdClass(swept, false);
+        if (swept > 0) {
+            CoreWriterLib.transferUsdClass(swept, false);
+            emit HlCorePerpToSpot(swept);
+        }
     }
 
     /// @notice Liquidation hook: pays out USDC held by this account.
@@ -158,10 +220,12 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
     function enableTradingOnHlCore(address apiWallet, string memory apiWalletName) external onlyOwner {
         CoreWriterLib.addApiWallet(apiWallet, apiWalletName);
+        emit TradingEnabled(apiWallet, apiWalletName);
     }
 
     /// @notice Returns available Core USDC spot and net perp equity in EVM USDC units.
-    /// @dev The perp equity is signed and includes idle perp margin and net position PnL.
+    /// @dev The perp equity is signed and includes idle perp margin and net position PnL. Spot excludes USDC that
+    /// `bridgeHlCoreToEvm` has submitted but Core hasn't applied yet.
     function getHlCoreBalances() public view returns (uint256, int256) {
         if (!PrecompileLib.coreUserExists(address(this))) return (0, 0);
 
@@ -169,6 +233,8 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
             PrecompileLib.spotBalance(address(this), HLConstants.USDC_TOKEN_INDEX);
         uint64 availableSpotWei = spotBalance.total > spotBalance.hold ? spotBalance.total - spotBalance.hold : 0;
         uint256 spotUsdc = HLConversions.weiToEvm(HLConstants.USDC_TOKEN_INDEX, availableSpotWei);
+        uint256 pendingExit = _pendingCoreExit();
+        spotUsdc = spotUsdc > pendingExit ? spotUsdc - pendingExit : 0;
         int64 accountValue =
             PrecompileLib.accountMarginSummary(HLConstants.DEFAULT_PERP_DEX, address(this)).accountValue;
         int256 signedAccountValue = int256(accountValue);
@@ -188,6 +254,11 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
     function renounceOwnership() public view override onlyOwner {
         revert Account__CannotRenounceOwnership();
+    }
+
+    /// @dev Core -> EVM bridged amount that Core may not have applied yet; zero once the window has passed.
+    function _pendingCoreExit() private view returns (uint256) {
+        return block.timestamp < uint256(pendingCoreExitAt) + CORE_EXIT_WINDOW ? pendingCoreExit : 0;
     }
 
     /// @dev An account has a single loan. Its creditor and collateral asset can only change once it has no collateral and no debt.

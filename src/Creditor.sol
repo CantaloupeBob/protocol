@@ -119,7 +119,7 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable, UUPSUpgr
 
         (address colAsset, uint256 pledgedColAmount) = _loan(msg.sender);
         uint256 debtAfterBorrow = _currentDebt(msg.sender) + assets;
-        _validateCollateralization(msg.sender, colAsset, pledgedColAmount, debtAfterBorrow, ltv);
+        _validateCollateralization(msg.sender, colAsset, pledgedColAmount, debtAfterBorrow, ltv, 0);
 
         uint256 latestBorrowIndex = _accrueInterest();
         uint256 sDebt = InterestMath.toScaledDebt(assets, latestBorrowIndex);
@@ -156,7 +156,7 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable, UUPSUpgr
 
         IOracle oracle = IOracle(REGISTRY.oracle());
         (address colAsset, uint256 pledged) = _loan(borrower);
-        (uint256 evmValue,, uint256 colValue) = _colValues(oracle, borrower, colAsset, pledged);
+        (uint256 evmValue,, uint256 colValue) = _colValues(oracle, borrower, colAsset, pledged, 0);
 
         uint256 repayNow;
         uint256 evmBonus;
@@ -353,7 +353,18 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable, UUPSUpgr
     function validateWithdrawal(uint256 remainingColAmount, uint256 debtAmount) external view onlyAccount {
         require(liquidations[msg.sender].liquidator == address(0), Creditor__InLiquidation());
         (address colAsset,) = _loan(msg.sender);
-        _validateCollateralization(msg.sender, colAsset, remainingColAmount, debtAmount, ltv);
+        _validateCollateralization(msg.sender, colAsset, remainingColAmount, debtAmount, ltv, 0);
+    }
+
+    /// @notice Owner-initiated Core withdrawals must leave the loan within LTV. `coreUsdcOut` is in USDC units.
+    function validateCoreWithdrawal(uint256 coreUsdcOut, uint256 debtAmount) external view onlyAccount {
+        require(liquidations[msg.sender].liquidator == address(0), Creditor__InLiquidation());
+        (address colAsset, uint256 pledged) = _loan(msg.sender);
+        _validateCollateralization(msg.sender, colAsset, pledged, debtAmount, ltv, coreUsdcOut);
+    }
+
+    function isInLiquidation(address borrower) external view returns (bool) {
+        return liquidations[borrower].liquidator != address(0);
     }
 
     /// @dev Collateral worth `usdcValue` of debt asset at oracle prices, capped at what is pledged.
@@ -378,7 +389,8 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable, UUPSUpgr
         return InterestMath.normalizedBorrowIndex(market.currentBorrowIndex, market.currentBorrowRate, elapsed);
     }
 
-    function _colValues(IOracle oracle, address borrower, address colAsset, uint256 colAmount)
+    /// @dev `coreUsdcOut` is Core USDC treated as already withdrawn (the CoreWriter action lands asynchronously).
+    function _colValues(IOracle oracle, address borrower, address colAsset, uint256 colAmount, uint256 coreUsdcOut)
         private
         view
         returns (uint256, int256, uint256)
@@ -386,7 +398,7 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable, UUPSUpgr
         (uint256 colPrice, uint256 colUnit) = oracle.getPriceAndUnit(colAsset);
         uint256 evmValue = LiqMath.collateralValue(colAmount, colPrice, colUnit);
         (uint256 spotUsdc, int256 perpEquityUsdc) = IAccount(borrower).getHlCoreBalances();
-        int256 coreNetValue = int256(spotUsdc) + perpEquityUsdc;
+        int256 coreNetValue = int256(spotUsdc) + perpEquityUsdc - int256(coreUsdcOut);
         uint256 totalValue;
 
         if (coreNetValue >= 0) {
@@ -403,10 +415,11 @@ contract Creditor is ICreditor, ERC4626Upgradeable, OwnableUpgradeable, UUPSUpgr
         address colAsset,
         uint256 pledgedColAmount,
         uint256 debtAmount,
-        uint256 maxLtv
+        uint256 maxLtv,
+        uint256 coreUsdcOut
     ) private view {
         IOracle oracle = IOracle(REGISTRY.oracle());
-        (,, uint256 colValue) = _colValues(oracle, borrower, colAsset, pledgedColAmount);
+        (,, uint256 colValue) = _colValues(oracle, borrower, colAsset, pledgedColAmount, coreUsdcOut);
         (uint256 debtPrice, uint256 debtUnit) = oracle.getPriceAndUnit(asset());
         uint256 debtValue = LiqMath.debtValue(debtAmount, debtPrice, debtUnit);
 

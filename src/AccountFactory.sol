@@ -14,7 +14,7 @@ contract AccountFactory is UUPSUpgradeable, Initializable, OwnableUpgradeable {
     error AccountFactory__AccountExists();
     error AccountFactory__InvalidAccount();
 
-    event CreateAccount(address accountOwner, address account);
+    event CreateAccount(address indexed accountOwner, address indexed account);
 
     UpgradeableBeacon public accountBeacon;
 
