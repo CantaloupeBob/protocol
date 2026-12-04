@@ -22,6 +22,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
     error Account__ZA();
     error Account__CannotRenounceOwnership();
+    error Account__CannotTransferOwnership();
     error Account__InvalidCreditor();
     error Account__InsufficientColValue();
     error Account__CoreNotActivated();
@@ -247,9 +248,8 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         return (spotUsdc, perpEquityUsdc);
     }
 
-    function transferOwnership(address newOwner) public override onlyOwner {
-        IAccountFactory(REGISTRY.accountFactory()).setAccountToUser(newOwner);
-        super.transferOwnership(newOwner);
+    function transferOwnership(address) public view override onlyOwner {
+        revert Account__CannotTransferOwnership();
     }
 
     function renounceOwnership() public view override onlyOwner {
