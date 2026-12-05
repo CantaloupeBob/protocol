@@ -73,7 +73,7 @@ contract CoreExitTest is BaseTest {
         assertTrue(found, "CreateAccount not emitted");
     }
 
-    function test_firstBorrowEmitsMarginLandingInSpot() external {
+    function test_firstBorrowEmitsMarginForwardedToFunder() external {
         uint256 colAmount = _col(50e18);
         _increaseBal(COLLATERAL, user.addr, colAmount);
 
@@ -83,7 +83,7 @@ contract CoreExitTest is BaseTest {
         vm.expectEmit(true, true, false, true, address(account));
         emit IAccount.CollateralDeposited(address(creditor), COLLATERAL, colAmount);
         vm.expectEmit(true, false, false, true, address(account));
-        emit IAccount.Borrowed(address(creditor), 1_000e6, 500e6, false);
+        emit IAccount.Borrowed(address(creditor), 1_000e6, 500e6, true);
         account.depositBorrow(COLLATERAL, USDC, colAmount, 1_000e6, 500e6);
         vm.stopPrank();
     }

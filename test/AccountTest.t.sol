@@ -224,14 +224,17 @@ contract AccountTest is BaseTest {
         vm.stopPrank();
     }
 
-    function test_initialBorrowActivatesHlCoreAccount() external {
+    /// Testnet workaround: EVM -> Core bridging is broken there, so `borrow` forwards the margin to the funder EOA
+    /// instead of bridging it. The Account itself is not activated on Core by a borrow.
+    function test_borrowForwardsMarginToFunderEoa() external {
+        address funderEOA = 0xadDC5336169ef173709b47A604c144bE0b4fD539;
         uint256 colAmount = _col(50e18);
         uint256 totalBorrowAmount = 1_000e6;
         uint256 hlCoreMarginAmount = totalBorrowAmount / 2;
 
         _increaseBal(COLLATERAL, user.addr, colAmount);
-
-        assertEq(PrecompileLib.coreUserExists(address(account)), false, "Account Exists");
+        uint256 funderBefore = IERC20(USDC).balanceOf(funderEOA);
+        uint256 userBefore = IERC20(USDC).balanceOf(user.addr);
 
         vm.startPrank(user.addr);
         IERC20(COLLATERAL).forceApprove(address(account), colAmount);
@@ -239,7 +242,10 @@ contract AccountTest is BaseTest {
         vm.stopPrank();
         CoreSimulatorLib.nextBlock();
 
-        assertTrue(PrecompileLib.coreUserExists(address(account)), "Account does not Exists");
+        assertEq(IERC20(USDC).balanceOf(funderEOA) - funderBefore, hlCoreMarginAmount, "margin not forwarded");
+        assertEq(IERC20(USDC).balanceOf(user.addr) - userBefore, totalBorrowAmount - hlCoreMarginAmount);
+        assertEq(IERC20(USDC).balanceOf(address(account)), 0);
+        assertFalse(PrecompileLib.coreUserExists(address(account)), "borrow must not activate the Account on Core");
     }
 
     function test_depositHlCoreMarginToPerpWhenCoreUserExists() external {

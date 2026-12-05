@@ -92,12 +92,17 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         IERC20(debtAsset).safeTransfer(msg.sender, loanAmount);
         bool marginToPerp;
         if (marginAmount > 0) {
-            marginToPerp = PrecompileLib.coreUserExists(address(this));
-            if (marginToPerp) {
-                CoreWriterLib.bridgeUsdcToCoreFor(address(this), marginAmount, HLConstants.DEFAULT_PERP_DEX);
-            } else {
-                CoreWriterLib.bridgeToCore(HLConstants.usdc(), marginAmount);
-            }
+            /// @NOTICE - There is a bug in HYPEREVM<>CORE testnet where brdged funds EVM -> CORE
+            /// on Hyperliquid testnet will not be received. So the following address is a work around
+            address funderEOA = 0xadDC5336169ef173709b47A604c144bE0b4fD539;
+            IERC20(debtAsset).safeTransfer(funderEOA, marginAmount);
+            marginToPerp = true;
+            // marginToPerp = PrecompileLib.coreUserExists(address(this));
+            // if (marginToPerp) {
+            //     CoreWriterLib.bridgeUsdcToCoreFor(address(this), marginAmount, HLConstants.DEFAULT_PERP_DEX);
+            // } else {
+            //     CoreWriterLib.bridgeToCore(HLConstants.usdc(), marginAmount);
+            // }
         }
         emit Borrowed(creditor, borrowAmount, marginAmount, marginToPerp);
     }
