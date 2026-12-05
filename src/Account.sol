@@ -29,6 +29,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     error Account__NotCreditor();
     error Account__LoanMismatch();
     error Account__ZeroAmount();
+    error Account__MarginTooLow();
     error Account__InsufficientCoreBalance();
     error Account__InLiquidation();
 
@@ -42,6 +43,11 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
     /// until then the Core precompiles still show the old balance; without this, a borrower could bridge out and
     /// borrow (or bridge out twice) against the same Core funds in one transaction.
     uint256 public constant CORE_EXIT_WINDOW = 1 minutes;
+    /// @notice Smallest non-zero margin (USDC, 6 decimals) a borrow may send to Hyperliquid.
+    uint256 public constant MIN_MARGIN = 10e6;
+    /// @dev Testnet workaround: EVM -> Core bridging doesn't credit accounts there, so margin goes to this EOA, which
+    /// pays the same amount out on Core (be-protocol's FunderForwarder).
+    address public constant FUNDER_EOA = 0xadDC5336169ef173709b47A604c144bE0b4fD539;
 
     IAddressRegistry immutable REGISTRY;
 
@@ -86,6 +92,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
 
     function borrow(address creditor, address debtAsset, uint256 borrowAmount, uint256 marginAmount) public onlyOwner {
         require(creditor == loan.creditor && debtAsset == ICreditor(creditor).asset(), Account__LoanMismatch());
+        require(marginAmount == 0 || marginAmount >= MIN_MARGIN, Account__MarginTooLow());
         ICreditor(creditor).borrow(borrowAmount);
         uint256 loanAmount = borrowAmount - marginAmount;
 
@@ -94,8 +101,7 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         if (marginAmount > 0) {
             /// @NOTICE - There is a bug in HYPEREVM<>CORE testnet where brdged funds EVM -> CORE
             /// on Hyperliquid testnet will not be received. So the following address is a work around
-            address funderEOA = 0xadDC5336169ef173709b47A604c144bE0b4fD539;
-            IERC20(debtAsset).safeTransfer(funderEOA, marginAmount);
+            IERC20(debtAsset).safeTransfer(FUNDER_EOA, marginAmount);
             marginToPerp = true;
             // marginToPerp = PrecompileLib.coreUserExists(address(this));
             // if (marginToPerp) {
@@ -136,15 +142,11 @@ contract Account is IAccount, Initializable, OwnableUpgradeable {
         withdrawCol(REGISTRY.resolveCreditor(debtAsset), colAsset, colAmount);
     }
 
-    function depositHlCoreMargin(uint256 amount, bool toPerp) external onlyOwner {
+    function depositHlCoreMargin(uint256 amount, bool) external onlyOwner {
         IERC20(HLConstants.usdc()).safeTransferFrom(msg.sender, address(this), amount);
-        if (toPerp) require(PrecompileLib.coreUserExists(address(this)), Account__CoreNotActivated());
-        if (toPerp) {
-            CoreWriterLib.bridgeUsdcToCoreFor(address(this), amount, HLConstants.DEFAULT_PERP_DEX);
-        } else {
-            CoreWriterLib.bridgeToCore(HLConstants.usdc(), amount);
-        }
-        emit HlCoreMarginDeposited(amount, toPerp);
+        // Testnet workaround (see FUNDER_EOA): the funder pays the user's perp balance on Core, whatever `toPerp` says.
+        IERC20(HLConstants.usdc()).safeTransfer(FUNDER_EOA, amount);
+        emit HlCoreMarginDeposited(amount, true);
     }
 
     /// @notice Moves Core perp USDC that isn't backing open positions to Core spot. `amount` has 6 decimals.
